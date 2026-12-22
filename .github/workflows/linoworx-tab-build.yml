@@ -3,6 +3,7 @@ name: Build LinoWorx Tablet APK (arm64-v8a)
 on:
   push:
     branches: [ main, dev ]
+    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       profile:
@@ -78,7 +79,21 @@ jobs:
         run: |
           APK_PATH="apps/linoworx/android/build/outputs/apk/release/linoworx-release.apk"
           SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          cat <<EOF > version.json
+          cp "$APK_PATH" linoworx-arm64.apk
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            cat <<EOF > version.json
+          {
+            "versionCode": ${{ github.run_number }},
+            "commitSha": "${{ github.sha }}",
+            "shortSha": "${GITHUB_SHA::7}",
+            "sha256": "$SHA256",
+            "apkName": "linoworx-arm64.apk",
+            "tag": "${GITHUB_REF_NAME}",
+            "versionName": "${GITHUB_REF_NAME#v}"
+          }
+          EOF
+          else
+            cat <<EOF > version.json
           {
             "versionCode": ${{ github.run_number }},
             "commitSha": "${{ github.sha }}",
@@ -87,15 +102,28 @@ jobs:
             "apkName": "linoworx-arm64.apk"
           }
           EOF
-          cp "$APK_PATH" linoworx-arm64.apk
+          fi
 
       - name: Publish Rolling 'linoworx-dev-latest' Release
+        if: github.ref_type != 'tag'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: linoworx-dev-latest
           name: "LinoWorx Dev Build #${{ github.run_number }} (${{ github.sha }})"
           prerelease: true
           make_latest: true
+          files: |
+            linoworx-arm64.apk
+            version.json
+
+      - name: Publish Versioned GitHub Release (v* tag)
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "LinoWorx ${{ github.ref_name }}"
+          prerelease: false
+          generate_release_notes: true
           files: |
             linoworx-arm64.apk
             version.json
