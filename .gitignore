@@ -1,6 +1,7 @@
 # Build artifacts
 target/
 .gradle/
+.kotlin/
 **/build/
 local.properties
 captures/
