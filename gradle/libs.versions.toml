@@ -13,7 +13,9 @@ graphics-core = "1.0.2"
 input-motionprediction = "1.0.0-beta04"
 sora-editor = "0.23.5"
 jna = "5.16.0"
-konsist = "0.18.1"
+# Pinned to 0.17.3 (last Konsist line targeting kotlin-stdlib 2.0.21; 0.18.x requires
+# kotlin-stdlib/kotlin-compiler-embeddable 2.4.21, which crashes the 2.0.21 test compiler).
+konsist = "0.17.3"
 junit = "4.13.2"
 
 # Supporting AndroidX / Wave 2-3 libraries

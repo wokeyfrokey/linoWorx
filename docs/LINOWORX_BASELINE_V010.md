@@ -27,7 +27,7 @@
 - `io.github.Rosemoe.sora-editor:editor:0.23.5`
 - `io.github.Rosemoe.sora-editor:language-textmate:0.23.5`
 - `net.java.dev.jna:jna:5.16.0@aar`
-- `com.lemonappdev:konsist:0.18.1` (JVM architecture tests)
+- `com.lemonappdev:konsist:0.17.3` (JVM architecture tests; re-pinned from 0.18.1 during Barrier 3 — 0.18.x forces kotlin-stdlib 2.4.21 onto the test classpath, incompatible with the pinned Kotlin 2.0.21)
 
 ## 2. Explicit v0.1.0 Non-Goals
 - No `skia-safe` in any Rust crate.
