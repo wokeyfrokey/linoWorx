@@ -1,0 +1,143 @@
+Extending the plug-and-play setup with **GitHub Actions** turns your **Samsung Galaxy Tab S10 FE+** into a self-updating dev device—you can push code (from your PC, OpenCode, or even from the tablet itself) and pull a freshly compiled `arm64-v8a` APK with the Rust engine baked in, with zero USB cables.
+
+---
+
+### 1. The Cloud-to-Tablet Loop
+
+1. **Push / Dispatch:** Any push to `main` (or a manual `workflow_dispatch` button tap from your tablet's browser/GitHub app) triggers GitHub Actions.
+2. **Cloud Build:** GitHub runs `cargo test`, cross-compiles `libstudio_engine.so` (`arm64-v8a`) via `cargo-ndk`, regenerates `EngineBindings.kt`, signs the APK with your persistent keystore, and publishes it to a rolling **`dev-latest`** GitHub Release alongside a `version.json` manifest.
+3. **1-Tap Tablet Install:** On your Galaxy Tab S10 FE+, either your in-app **DevTools Updater** or **Obtainium** detects the new commit SHA, verifies the APK, and installs it in-place without wiping your `.opencode/ui_bridge/` bundles or active canvas state.
+
+---
+
+### 2. GitHub Actions Workflow (`.github/workflows/android-tab-build.yml`)
+
+Store your persistent signing key in **GitHub Repo → Settings → Secrets and variables → Actions** (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) so cloud builds and local `inject-tab.sh` builds share the exact same signature.
+
+```yaml
+name: Build Galaxy Tab S10 FE+ (arm64-v8a)
+
+on:
+  push:
+    branches: [ main, dev ]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Rust build profile'
+        required: true
+        default: 'dev-opt'
+        type: choice
+        options: [ dev-opt, release ]
+
+jobs:
+  build-tablet-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required to update the rolling GitHub Release
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Rust & Android Target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo & Gradle
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "studio-engine-arm64"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run Rust Unit Tests
+        run: cargo test --workspace
+
+      - name: Build libstudio_engine.so & Regenerate UniFFI Bindings
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          PROFILE="${{ github.event.inputs.profile || 'dev-opt' }}"
+          cargo ndk -t arm64-v8a -o app/src/main/jniLibs build \
+            --profile "$PROFILE" --package studio_engine
+
+          cargo run --package studio_engine --features uniffi/cli --bin uniffi-bindgen -- \
+            generate --library app/src/main/jniLibs/arm64-v8a/libstudio_engine.so \
+            --language kotlin \
+            --out-dir app/src/main/java/com/studio/designer/bridge
+
+      - name: Decode Persistent Signing Keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/studio-dev.keystore
+
+      - name: Build Signed arm64-v8a APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./gradlew :app:assembleRelease
+
+      - name: Generate version.json & Checksum
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          cat <<EOF > version.json
+          {
+            "versionCode": ${{ github.run_number }},
+            "commitSha": "${{ github.sha }}",
+            "shortSha": "${GITHUB_SHA::7}",
+            "sha256": "$SHA256",
+            "apkName": "vector-ui-studio-arm64.apk"
+          }
+          EOF
+          cp "$APK_PATH" vector-ui-studio-arm64.apk
+
+      - name: Publish Rolling 'dev-latest' Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          name: "Dev Build #${{ github.run_number }} (${{ github.sha }})"
+          prerelease: true
+          make_latest: true
+          files: |
+            vector-ui-studio-arm64.apk
+            version.json
+
+```
+
+---
+
+### 3. On-Tablet DevTools Extension (`app/.../devtools/`)
+
+Add a lightweight `devtools/` package to the Android shell so you can inspect builds and pull updates directly from inside the studio on your Galaxy Tab:
+
+| Module | File | Responsibility |
+| --- | --- | --- |
+| **GitHub Updater** | `devtools/GitHubReleaseUpdater.kt` | Polls `[https://api.github.com/repos/](https://api.github.com/repos/)<owner>/<repo>/releases/tags/dev-latest` (uses a fine-grained read-only PAT if the repo is private), compares `versionCode` / `shortSha` against `BuildConfig`, downloads `vector-ui-studio-arm64.apk` to `cacheDir`, verifies `sha256`, and fires `PackageInstaller`. |
+| **DevTools Sheet** | `ui/DevToolsDrawer.kt` | Hidden behind a long-press on the version badge in `OpenCodeBridgeDrawer.kt`. Displays: active commit SHA, Rust engine version, 1-tap **"Check & Install GitHub Build"**, live FPS / `DrawCommand` count overlay toggle, and a **Logcat / EngineError** viewer for debugging on-device without a PC. |
+| **BuildConfig Injection** | `app/build.gradle.kts` | Injects `BUILD_NUMBER` (`versionCode`) and `GIT_SHA` into `BuildConfig` at compile time so the tablet always knows if a newer GitHub build exists. |
+
+---
+
+### 4. Zero-Code Plug-and-Play Option (Immediate Day-1 Setup)
+
+Before you even write `GitHubReleaseUpdater.kt`, you can get instant OTA updates on your Samsung Galaxy Tab S10 FE+:
+
+* Install **Obtainium** on the tablet.
+* Add your GitHub repository URL, filter for `vector-ui-studio-arm64.apk`, and enable **Include prereleases** (plus a read-only GitHub token if your repo is private).
+* Whenever GitHub Actions finishes a build, your tablet notifies you and updates the app in-place with one tap.
+
+---
+
+### 5. Future-Proof Guardrails for Cloud + Local Mixing
+
+* **Shared Signing Key:** Use the exact same `studio-dev.keystore` locally (`scripts/inject-tab.sh`) and in GitHub Secrets. That way you can freely alternate between USB `adb install -r` at your desk and GitHub OTA updates on the couch with zero `INSTALL_FAILED_UPDATE_INCOMPATIBLE` conflicts.
+* **Monotonic `versionCode`:** Use `${{ github.run_number }}` in CI and a high local override (or `-d` downgrade flag in `adb install -r -d`) so local USB builds and cloud builds never block each other.
+* **Private Repo Security:** Never hardcode a GitHub token in `app/build.gradle.kts`; enter it once inside `DevToolsDrawer.kt` (stored in Android `EncryptedSharedPreferences`) if the repo is private.

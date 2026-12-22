@@ -1,0 +1,239 @@
+When software feels calm, effortless, and unmistakably modern, it is rarely because the app has fewer features. It is because **every pixel of interface chrome knows how to stay quiet until you reach for it**, every shape follows shared geometry rules, and every movement behaves like a physical object instead of a slideshow.
+
+Below is the consolidated **UI/UX, Icon System, Drag-and-Drop Asset Pipeline, and Motion Spec** for **LinoWorx** (built to drop straight into the shared **Worx Suite** foundation as well), designed around pure principles of clarity, optical balance, and tactile fluidity—without bloating the Rust core or violating your locked non-goals (such as keeping animation *timelines* out of the document editor).
+
+---
+
+### 1. The Quiet, Translucent, Tactile UI Language (Why It Feels Effortless)
+
+Most design tools look exhausting because every panel screams at the same visual volume: harsh solid rectangles, heavy drop shadows, mismatched corner radii, and dozens of tiny bordered boxes competing with your artwork.
+
+Modern fluid glass interfaces feel calm because they obey **five geometric and perceptual rules**:
+
+1. **Concentric Corner Radii ($R_{\text{inner}} = R_{\text{outer}} - \text{padding}$)**
+If an outer drawer has a `20 dp` corner radius and contains a button inset by `8 dp`, giving that inner button the *same* `20 dp` radius creates an awkward thick bulge in the corners. Subtracting the padding (`20 - 8 = 12 dp`) keeps the curve walls optically parallel—your eye immediately reads the card and button as *crafted from one piece*.
+2. **Continuous Smooth Corners (No Tangent Snap)**
+A standard rounded rectangle jumps abruptly from a dead-straight line into a circular arc. Continuous corner smoothing transitions gradually through a subtle curvature ramp, which catches soft light rims cleanly on high-DPI glass.
+3. **One-Layer Translucent Depth + Specular Hairline (No Muddy Shadows)**
+Instead of thick dark drop shadows, floating pills sit on **translucent tinted glass** framed by a crisp `1 px` light inner highlight rim (`top/left` slightly brighter than `bottom/right`). That separates controls from your canvas while letting colors bleed gently underneath so you never lose spatial context.
+* Important Android reality check (`minSdk = 28`): Built-in `Modifier.blur { ... }` in Jetpack Compose 1.13 only blurs a composable's *own content*—not the canvas sitting behind a floating toolbar—and Compose's window blur options target dialogs and popups rather than arbitrary in-window bars. To render true **intra-window frosted glass** over the canvas, use **`dev.chrisbanes.haze` (Haze 2)** (`haze`, `haze-blur`, and `haze-glass`, which supports continuous smooth corners and rim highlights). On Android 12–13+, Haze applies hardware-accelerated backdrop blur; on Android 11 and below (API 28–30)—or when thermal headroom climbs on the Tab S10 FE+—it gracefully falls back to a clean translucent scrim. *(For reference, native platform backdrop blur via `RenderNode.setBackdropRenderEffect` only arrives in Android 17 QPR 2 / SDK 37.2.)*
+
+
+
+
+4. **Auto-Receding Canvas Chrome (Focus While Drawing)**
+The moment your S-Pen touches down to drag a Bézier curve or pull a width spline, gently fade side panels and toolbars down to subtle ghost opacity (`~0.25f`) or tuck them 4–6 dp outward; glide them back calmly on `ACTION_UP`. Your canvas suddenly breathes like a full sheet of paper.
+5. **Visual Quietness + One Semantic Accent**
+Keep 90% of the UI neutral (`charcoal/slate glass` in Dark Mode, `frosted paper white` in Light Mode). Reserve your **one vibrant accent color** strictly for *active selection, live tool state, snap guides, and primary confirmation buttons*. Add a **`Ctrl+K` / 3-finger swipe-up Command Palette** so you never bury rare actions inside five nested menus.
+
+#### Self-Hosted UI Design Tokens (Dogfooding LinoWorx's CSS Format)
+
+Define LinoWorx's own shell tokens inside the exact same `:root` CSS philosophy parsed by `lightningcss` so light/dark mode and future Worx apps stay perfectly unified:
+
+| Token | Light Glass Surface | Dark Glass Surface | Purpose |
+| --- | --- | --- | --- |
+| `--surface-canvas` | `#F4F5F7` | `#121417` | Neutral low-glare backdrop behind artboards |
+| `--surface-glass` | `rgba(255, 255, 255, 0.72)` | `rgba(26, 29, 34, 0.74)` | Floating pills, drawers & popovers (with backdrop blur) |
+| `--surface-glass-fallback` | `rgba(250, 251, 252, 0.94)` | `rgba(24, 27, 32, 0.94)` | Opaque scrim fallback (API 28–30 or thermal throttle) |
+| `--rim-specular` | `rgba(255, 255, 255, 0.85)` | `rgba(255, 255, 255, 0.14)` | `1 px` crisp inner edge catching virtual overhead light |
+| `--hairline-divider` | `rgba(15, 23, 42, 0.08)` | `rgba(255, 255, 255, 0.08)` | Subtle section separators inside `InspectorDrawer` |
+| `--radius-shell` | `22 dp` | `22 dp` | Outer drawer / floating pill radius |
+| `--radius-inner` | `14 dp` | `14 dp` | Inner buttons/chips (`22 - 8 dp` concentric math) |
+| `--space-tap-min` | `44 dp` | `44 dp` | Minimum comfortable finger/S-Pen target |
+| `--accent-primary` | `#0A84FF` (or user theme) | `#3898FF` | Active tool, selected node outline, snap guides |
+
+---
+
+### 2. Where to Get Royalty-Free Icons (Verified Licensing & Best Fits)
+
+An icon set only looks modern when **every icon obeys the same drawing rules**: identical stroke thickness, matching corner roundness, and consistent optical weight (a circle should actually peek slightly past a square edge so both *look* equal size). Mixing three random sets immediately makes an app feel stitched together.
+
+Here are the strongest open-source, SVG-native libraries checked as of **December 2026**—all free for commercial software (just keep their license notices inside a `THIRD_PARTY_NOTICES.md` file):
+
+| Library | License | Scale (Unique Icons / Files) | Grid & Stroke Style | Key Strengths & Watch-Outs |
+| --- | --- | --- | --- | --- |
+| **Tabler Icons** | MIT | ~5,568+ unique (~6,952+ SVGs) | `24×24`, `2 px` stroke, `currentColor` | **Top all-rounder:** huge UI coverage, outline + filled pairs (~1 in 5), and **official SVG `<symbol>` sprite sheets** (`@tabler/icons-sprite`) out of the box. |
+| **Phosphor Icons** | MIT | 1,512 × 6 weights (9,072 SVGs) | `256×256`, filled paths (`currentColor`) | **Best weight system:** thin, light, regular, bold, fill, and duotone variants—feels closest to a unified native glyph family. Note: `256×256` viewBox must be rescaled to `24×24` during import. |
+| **Lucide** | ISC | 2,183 unique (2,509 SVGs) | `24×24`, `2 px` stroke, outline only | **Clean minimalist default:** crisp rounded geometry and active releases. **Watch-out:** no filled style, and **v1.0 (mid-2026) removed all brand logos** due to trademark pressure. |
+| **Iconoir** | MIT | 1,383 unique (1,671 SVGs) | `24×24`, **`1.5 px` stroke** + 288 solid | **Airy hairline feel:** thinner stroke looks ultra-refined on crisp high-PPI tablet screens; includes basic brand marks. |
+| **Heroicons** | MIT | 322 unique (1,288 SVGs) | `24×24` outline/solid + `20`/`16` mini/micro | **Tightest consistency:** small, razor-clean core vocabulary using literal `currentColor`—great for compact toolbars. |
+| **Material Symbols** | Apache 2.0 | ~3,915+ unique (15k–23k+ SVG variants) | Variable fill & weight; outlined, rounded, sharp | **Most versatile variable system:** massive coverage and matches Android system affordances cleanly. |
+| **Simple Icons** | CC0 1.0 (drawings only) | ~3,477–3,632 brand logos | `24×24` solid silhouette (`currentColor`) | **Pair with Lucide/Tabler for third-party logos.** **Legal note:** CC0 covers the SVG drawing, *not* trademark rights—use marks strictly to refer to those brands. |
+| **Remix Icon** | Remix Icon License v1.0 (Jan 2026) | 1,687 unique (3,229 SVGs) | Neutral outline + fill pairs | Free for commercial app UIs, **but strictly prohibits** using its icons as your app logo/brand identity or reselling standalone icon packs. |
+
+**Recommended pairing for LinoWorx:** Pick **Phosphor** (if you want thin/regular/fill/duotone state transitions inside one consistent system) *or* **Lucide / Tabler** (if you want crisp `24×24`, `2 px` rounded vector icons matching standard web/Compose CSS workflows)—and pair **Simple Icons** solely when referencing external tools like GitHub or Figma.
+
+---
+
+### 3. Plug-and-Play Icon & Logo Pipeline (Drag-and-Drop, Single Files & Sprite Sheets)
+
+The goal: whether you sketch a brand-new icon with the S-Pen right inside LinoWorx or download a sprite sheet from the web, you **drag it in once** and it immediately becomes a searchable, tintable, export-ready asset—with zero code edits and zero APK rebuilds.
+
+#### First: What Formats Are We Accepting?
+
+Think of the difference like moving dishes into a kitchen:
+
+* **Individual Icon / Logo (`.svg`, `.png`):** One dish at a time (e.g., `magic-wand.svg` or a multi-color brand emblem). Preserves crisp vector paths (`.svg`) and detects whether it's a **monochrome UI glyph** (recolored dynamically by your theme) or a **full-color logo** (keeps its own colors).
+* **Sprite Sheet — Type A: SVG `<symbol>` Sprite (`.svg`):** One single XML file acting like a tidy labeled filing cabinet where every icon lives inside `<symbol id="icon-name" viewBox="...">` (like Tabler's `tabler-sprite.svg`). Lossless and instantly sliced by `id`!
+* **Sprite Sheet — Type B: Grid Atlas (`.svg` or `.png`):** One canvas subdivided into equal rows and columns (e.g., 4×4 or 8×8 cells on a 24 px or 128 px grid)—super handy when you draw a whole family of custom UI icons side-by-side on one LinoWorx artboard.
+
+#### How the Drag-and-Drop Flow Works on Your Galaxy Tab
+
+Jetpack Compose natively supports cross-app drops using **`Modifier.dragAndDropTarget`**—so in split-screen or Samsung DeX you can literally drag an `.svg` or `.png` straight out of Samsung My Files, Chrome, or a synced folder onto LinoWorx's **Asset Shelf** or canvas:
+
+```text
+Drop .svg / .png onto Asset Shelf (or drag a LinoWorx layer onto the shelf)
+        │
+        ▼
+[Kotlin: IconDropTarget.kt]
+  Calls activity.requestDragAndDropPermissions(), reads ClipData stream
+  (Fallback: SAF File Picker "+" button & watched folder drop-in)
+        │
+        ▼
+[Rust: engine/src/svg_io.rs / asset_ingest.rs]   ◄── Zero manual SVG/path math in Kotlin!
+  1. Classify file:
+     • Has multiple <symbol id="..."> tags?   ──▶ SVG Symbol Sprite (auto-split by ID)
+     • Single SVG with 1–N named artboards/groups? ──▶ Optional slice prompt OR 1 Logo/Glyph
+     • Grid PNG/SVG atlas detected?           ──▶ Pop tiny "Slice Grid" overlay
+                                                  (auto-detect rows × cols / cell gutters)
+  2. Auto-tag intent (1-tap override chip):
+     • Single color / stroke="currentColor"   ──▶ "Glyph" (inherits UI theme tint)
+     • Multiple distinct fill colors / image  ──▶ "Logo"  (preserves exact brand colors)
+  3. Normalize:
+     • Rescale any viewBox (e.g., 256×256) to canonical 24×24 box with centered
+       aspect-fit padding for Glyphs (or preserve original aspect ratio for Logos).
+     • Rewrite monochrome strokes/fills cleanly to `currentColor` for CSS/Compose parity.
+     • Generate deterministic .svg + cached BinaryPath preview for 90 Hz shelf scrolling.
+        │
+        ▼
+Saved to Documents/WorxSuite/shared/icons/  +  icon_manifest.json
+  • Immediately usable inside LinoWorx's toolbar, canvas, & future Worx Suite apps
+  • Survives APK updates / GitHub OTA reinstalls
+  • Exported straight into OpenCode Handoff Bundles (assets/icons/*.svg + CSS tokens)
+
+```
+
+(Watch-out for raster `.png` drops: keep `usvg` strictly for clean vector SVGs. For dropped `.png` logos or sprite atlases, slice cell bitmaps cleanly in Kotlin with Android's `Bitmap` crop APIs inside `IconAtlasSlicer.kt`, preserving crisp scaling and never inflating the Rust engine with heavy raster-tracing bloat.)
+
+#### Three Plug-and-Play Details That Make It Feel Magical
+
+1. **In-App "Save Selection as Icon" (Zero Exporting Needed):** Finish sketching a custom vector icon with your S-Pen? Just select its frame/group and drag it straight into the **Asset Shelf**—or tap **`Add to Icon Library`**. It strips temporary canvas offsets, centers the path inside a `24×24` frame, tags it with your layer name, and saves it immediately.
+2. **Instant Hot-Reload Watch Folder (`Documents/WorxSuite/shared/icons/inbox/`):** Drop a downloaded sprite sheet (say `phosphor-regular-sprite.svg`) or custom `.svg` into that folder via Syncthing, My Files, or `adb push`—the next time LinoWorx resumes, it auto-ingests the new icons into searchable packs with a tiny toast (`Added 24 icons to "custom-pack"`).
+3. **Pack Metadata (`icon_manifest.json`) for OpenCode:** Keep keys sorted deterministically (`BTreeMap`) so OpenCode can query or reference any icon cleanly by slug (`icon://ui/custom-sparkle`):
+
+```json
+{
+  "schema_version": 1,
+  "pack_id": "custom_linoworx",
+  "display_name": "My Custom Icons",
+  "source_type": "grid_svg",
+  "icons": [
+    {
+      "id": "custom_linoworx/node_magnet",
+      "name": "node-magnet",
+      "kind": "glyph",
+      "tintable": true,
+      "viewbox": [0, 0, 24, 24],
+      "tags": ["snap", "magnet", "vector"],
+      "svg_path": "packs/custom_linoworx/node_magnet.svg"
+    }
+  ]
+}
+
+```
+
+---
+
+### 4. Fluid, Tactile UI Animations (Without Violating LinoWorx's Non-Goals)
+
+> **Scope Boundary:** Your locked specification explicitly keeps **interactive prototyping and animation timelines** *out* of LinoWorx. Everything here is strictly **interface chrome motion**—how drawers glide, pills snap, and tools breathe—never a keyframe timeline editor for documents.
+> 
+> 
+
+#### Why Springs Feel Alive While Fixed Timers Feel Robotic
+
+A traditional duration animation (Compose `tween(durationMillis = 250)`) behaves like a train locked onto a rigid schedule: if you change your mind halfway through and tap another tab, the train has to brake abruptly or teleport to a new track.
+
+**Spring physics** simulate a tiny physical weight pulled by a spring toward its destination. If you interrupt it mid-flight, it **inherits your current velocity** and curves smoothly toward the new target with zero pause. Two parameters shape the entire feel:
+
+* **`stiffness`** — how snappy or fast the motion responds.
+* **`dampingRatio`** — how quickly it settles (`1.0f` = zero bounce, crisp and calm; `0.75f` = subtle tactile life; `0.5f` = playful overshoot).
+
+#### Locked Motion Token Sheet (`platform/worx-ui-kit/.../WorxMotion.kt`)
+
+Keeping every animation inside one tiny central token file keeps the entire suite feeling weighted identically—never fast-and-jerky in one drawer and sluggish in another:
+
+```kotlin
+package com.worx.ui.motion
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+
+object WorxMotion {
+    /** Crisp, zero-overshoot settle for drawers, sheets & utility panels. */
+    fun <T> structural() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+    )
+
+    /** Fast sliding indicator for ModeSwitcher tabs & active tool highlights. */
+    fun <T> indicator() = spring<T>(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessMediumHigh,
+    )
+
+    /** Subtle tactile press / release bounce for floating glass pills & icons. */
+    fun <T> tactile() = spring<T>(
+        dampingRatio = Spring.DampingRatioLowBouncy,
+        stiffness = Spring.StiffnessHigh,
+    )
+
+    /** Ultra-light opacity / color transitions (chrome fade while S-Pen draws). */
+    fun <T> quietFade() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+}
+
+```
+
+*(Note: Default Compose `spring` parameters use `DampingRatioNoBouncy` and `StiffnessMedium`; `indicator()` and `tactile()` tune those gently for tablet glass.)*
+
+#### Six Subtle Micro-Interactions That Deliver Instant Polish
+
+| Interaction | Visual Behavior | Motion Token |
+| --- | --- | --- |
+| **Mode / Tool Switch** | Shared translucent pill **slides and stretches** smoothly behind the active icon instead of blinking off/on | `indicator()` |
+| **Floating Pill Press** | Gentle `0.96f` scale-in + slight rim-highlight brightening on touch; springs back cleanly on release | `tactile()` |
+| **S-Pen Active Stroke** | Neighboring chrome softly dips to `0.25f` alpha after ~120 ms of continuous drawing; returns smoothly on `ACTION_UP` | `quietFade()` |
+| **Drawer Open / Dock** | Expands smoothly from the anchoring edge preserving finger release velocity (`Animatable` + fling velocity) | `structural()` |
+| **CSS Syntax Error** | Non-destructive soft amber pulse on the diagnostic gutter line (never shakes the whole window!) | `quietFade()` |
+| **Undo / Icon Drop Confirm** | Compact pill slides in briefly at top-center (`Undid fill` / `Added 12 icons`) with subtle haptic tick | `tactile()` |
+
+#### Performance & Accessibility Guardrails (90 Hz Floor → 144 Hz Flagship)
+
+* **Defer animation reads to the draw phase:** Animate transforms, alpha, and offsets inside lambda modifiers (`Modifier.graphicsLayer { alpha = ...; scaleX = ... }`, `Modifier.offset { ... }`) rather than plain parameters. That skips expensive Compose recomposition on every tick and keeps frames comfortably under **11.11 ms** (Tab S10 FE+ 90 Hz) and **8.33 ms** (120 Hz flagships).
+* **Respect Reduced Motion automatically:** Read `Settings.Global.ANIMATOR_DURATION_SCALE`; when set to `0f` (user prefers reduced motion), bypass slides/scales and use crisp instant opacity swaps.
+* **Thermal & GPU Budget Check:** Avoid stacking simultaneous backdrop blurs over animated moving cards. On baseline devices when `getThermalHeadroom(0) > 0.85`, shift floating chrome straight to `--surface-glass-fallback` so stylus rendering stays silky smooth.
+
+---
+
+### 5. Clean Additions to Your Locked Architecture
+
+Everything above fits cleanly into your existing **Worx Suite / LinoWorx** boundaries with zero Rust/Kotlin leaks:
+
+* **Rust (`crates/worx-vector/` or `engine/src/`):**
+* `icon_ingest.rs` (alongside `svg_io.rs`) — SVG `<symbol>` sprite splitting, grid-group parsing, `viewBox` normalization (`256×256` → `24×24`), `currentColor` vs. multi-color logo classification, and deterministic `icon_manifest.json` writer.
+
+
+* **Android Platform (`platform/worx-ui-kit/` + `platform/worx-input-android/` or `app/.../`):**
+* `theme/WorxTokens.kt` & `theme/WorxMotion.kt` — Concentric radii, light/dark glass tokens, `Haze 2` backdrop blur + scrim fallback, and spring presets.
+* `assets/IconDropTarget.kt` — `Modifier.dragAndDropTarget` cross-app receiver, `requestDragAndDropPermissions()` lifecycle, and PNG grid-atlas cropper (`IconAtlasSlicer.kt`).
+* `ui/AssetShelfDrawer.kt` — Searchable icon/logo library (packs, Glyph/Logo toggle chip, drag-from-shelf onto canvas, *"Save Selection as Icon"* drop zone).
+* `ui/CommandPalette.kt` — Unified `Ctrl+K` / 3-finger swipe-up quick launcher for tools, modes, tokens, and icons.
+
+
+
+---
+
+Which icon library feels closest to your vision for **LinoWorx**—**Tabler / Lucide** (`24×24` crisp `2 px` rounded outline) or **Phosphor** (6 matching weights from thin to duotone)? Once you pick, I can draft the exact **`IconDropTarget.kt` + `icon_ingest.rs` SVG sprite-splitter** contract or fold this entire section into our master spec.

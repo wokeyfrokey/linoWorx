@@ -1,0 +1,216 @@
+### Why Layers, History, and 90/120 Hz Belong in One Spec
+
+At first glance, a **Layers panel**, an **Undo/History panel**, and **90 Hz / 120 Hz refresh rates** look like three unrelated features. Under the hood of a tablet design engine, they are directly wired together.
+
+Think of every frame your tablet paints as a **tight assembly-line shift**:
+
+* At **90 Hz** (your Samsung Galaxy Tab S10 FE+ baseline), the shift lasts **$11.11\text{ ms}$** ($1000 / 90$).
+* At **120 Hz** (flagship OLED tablets), it shrinks to **$8.33\text{ ms}$** ($1000 / 120$).
+* At **144 Hz**, it drops to **$6.94\text{ ms}$** ($1000 / 144$).
+
+Two features quietly blow through that budget faster than almost anything else:
+
+1. **Sloppy Layer Compositing:** Every un-scoped off-screen layer (`saveLayer`) on a $2880 \times 1800$ screen allocates roughly $19.8\text{ MiB}$ of pixel memory ($2880 \times 1800 \times 4$ bytes) and forces the GPU to copy it back onto the screen.
+2. **Heavy History Snapshots:** Copying the entire scene graph on every S-Pen drag or slider nudge causes memory spikes and pauses the engine right when your hand expects instant visual response.
+
+Consolidating **Layers**, **History**, and **90/120 Hz Frame Pacing** into one unified contract keeps your studio calm to use *and* fast on glass.
+
+---
+
+## 1. Layer Tools Consolidated
+
+Your v0.1.0 notebook baseline already stores nodes in a flat `slotmap::SlotMap<NodeKey, Node>` with `children` ordered **back-to-front** (the last element paints on top), `visible`, `locked`, `effects`, and a `LayerTreePanel.kt` shell for reordering, visibility, locking, and renaming. To turn that skeleton into a real creative Layer system, you first have to settle one classic design-tool conflict.
+
+### 1.1 Clipping vs. Masking: Resolving the Affinity vs. Figma Conflict
+
+Desktop tools disagree on how a layer tree expresses a mask:
+
+* **Affinity** places a clipped layer *inside* its parent base shape (the base shape reveals the child inside its edge), and attaches vector/pixel masks as child mask layers with a diagonal red slash when hidden.
+* **Figma** places a mask layer *below* its siblings on the z-axis; that mask clips every sibling sitting *above* it until it hits another mask, a parent frame/group, or a clipping frame.
+
+**Which model LinoWorx should lock in (and why):**
+Stick with **Parent Frame Clipping + Explicit Child Mask Slots** (closer to Affinity's tree structure and CSS `overflow: hidden` / `clip-path`). Why? Because Figma's sibling-mask rule forces `taffy`, SVG export, and OpenCode CSS converters to scan sideways across sibling arrays to figure out where a mask stops—whereas a **child-scoped clip or mask** maps straight to one `PushClip` / `PopClip` pair in `DrawCommand` and one clean wrapper in Jetpack Compose, QML, Godot, or HTML/CSS.
+
+* **Clipping (`clip_children: bool` on Frames/Artboards):** Trims overflowing child bounds cleanly using hardware `Canvas.clipPath` / `clipRoundRect`—fast, zero off-screen buffer allocation.
+* **Vector Mask (`mask_of` / `is_mask: bool` child node):** Uses a vector path or shape (including soft alpha/opacity or luminance masks later) to reveal only part of its parent. Show a subtle diagonal red line on a hidden mask's thumbnail (inspired by Affinity) and an optional green **Mask Outline** toggle in the view menu (inspired by Figma) so designers never wonder why part of an icon disappeared.
+* **What stays out of scope:** Pixel/grayscale painted brush masks and channel tonal-range masks remain excluded from LinoWorx's pure-vector core.
+
+
+
+### 1.2 Layer Blend Modes & GPU Cost Rules
+
+Android's `Canvas.saveLayer` accepts a `Paint` whose `blendMode` applies when the matching `restore()` composites that layer back onto its parent. Because blend modes like `Multiply`, `ColorDodge`, `ColorBurn`, `Hue`, `Saturation`, and `Luminosity` require **API 29+**—while your locked v0.1.0 baseline supports `minSdk = 28`—treat blend modes carefully:
+
+| Layer Feature | Rendering Strategy (`StudioCanvasView.kt`) | Off-Screen Buffer Cost | API / Fallback Rule |
+| --- | --- | --- | --- |
+| **`Normal` (`SrcOver`) + `opacity == 1.0`** | Direct draw onto canvas | **None** (fastest) | All APIs (`minSdk 28+`) |
+| **Pass-through Group (`isolated == false`)** | Draw children straight into parent | **None** | Default for plain groups |
+| **Isolated Group (`opacity < 1.0` or Blend)** | Tightly bounded `saveLayer(bounds, paint)` | **Tile-sized** (avoid full-screen `null` bounds!) | Avoid overlapping opacities inside group |
+| **Advanced Blends (`Multiply`, `ColorDodge`, `Hue`, etc.)** | `saveLayer(bounds, paint)` with `BlendMode` | **Tile-sized**; degrades under high thermal headroom | **API 29+ only**; API 28 falls back to `PorterDuff.Mode` subset or `SrcOver` |
+| **Alpha Mask (`DstIn` / `SrcIn`)** | `saveLayer(maskBounds, ...)` + mask composite | **Mask-sized** | Standard compositing; `DstIn` keeps destination pixels inside mask opacity |
+
+### 1.3 Tablet-First `LayerTreePanel.kt` UX
+
+Notice one small cleanup between your earlier docs: v0.1.0 placed `LayerTreePanel.kt` as a collapsible left drawer, while your consolidated 13.1" landscape layout keeps left edge slim for `FloatingToolbar.kt` and tabs **Layers / Inspect / Bridge** inside the right drawer (allowing both Layers + Inspector pinned simultaneously only in DeX or wide full-screen). Locking that layout keeps your drawing canvas wide and prevents palm taps on the toolbar side.
+
+Include these practical layer controls inside one calm, **flat-virtualized** `LazyColumn` (never nested recursive `Column`s, so 500+ layers scroll smoothly at 90/120 Hz):
+
+* **Visual tree flattening in Rust:** Have the engine emit a compact flat list of `(node_id, depth, is_expanded, kind_icon, name, css_class_chip, visible, locked, has_mask, has_effects)` so Compose does zero tree-walking during scrolling.
+* **S-Pen & Thumb Safe Actions:**
+* Drag handle on the right edge to reorder (live insertion line distinguishes **between siblings** vs. **drop inside frame/mask**).
+* Single tap on eye/lock icon toggles visibility/lock immediately; **drag-scrub vertically** down the eye column to mute or unmute 8 layers in one stroke.
+* Double-tap layer name to rename inline (or batch-rename with `{name}_{01}` tokens).
+* Filter/Search bar at the top: quick pills for `Frames`, `Vectors`, `Text`, `Masked`, `Redlines`, and `Modified` (OpenCode diff status).
+
+
+* **Row-level Badges (Zero Text Clutter):** Tiny inline dots show **`:class` binding**, **`Hidden`**, **`Locked`**, **`Mask`**, **`Effects`**, and **OpenCode change dot** (`Added` / `Modified`).
+* **Mode-Aware Visibility:** In `Audit` mode, pin `RedlineNote` layers to a separate sub-section at the top; in `Export` mode, highlight `Slice` bounds and hide pasteboard guides.
+
+---
+
+## 2. History Tools Consolidated
+
+Your v0.1.0 baseline defines a bounded `VecDeque` of immutable inverse `HistoryEntry` commands (default cap: `200` entries). That is already the right foundation—because storing **tiny inverse deltas** instead of full-scene clones keeps memory tiny and undo/redo execution well under $1\text{ ms}$.
+
+### 2.1 Four-Tier Unified History Model
+
+Different creative tasks expect different "time machines." Consolidating Procreate's effortless touch speed, Affinity's branching History & Snapshots, and Figma-style checkpoints into four clear tiers avoids both blind undo panic and bloated `.worx` files:
+
+| Tier | What It Stores | Lifespan & Cap | How the User Touches It |
+| --- | --- | --- | --- |
+| **1. Fast Session History** | Lightweight inverse `HistoryEntry` ops (`SetFill`, `MoveNodes`, `SetWidthStop`, `CssPatch`, `Reparent`) | In-memory; default **200–250 steps** (configurable) | `Ctrl+Z` / `Ctrl+Shift+Z`, **2-finger tap** Undo, **3-finger tap** Redo, **tap-and-hold 2/3 fingers** for rapid repeat
+
+ |
+| **2. Branching Redo (*Cycle Future*)** | When you undo 5 steps and make a new edit, tuck the old redo sequence onto a hidden alternate branch on that node instead of silently deleting it | Keeps latest few branches in memory | Small **`Cycle Future`** fork icon on the History row—tap to flip back to your earlier design exploration |
+| **3. Live History Scrubber & Snapshots** | Compact **named Snapshots** (full compressed scene states, e.g., *"Bold Header Idea"*) plus diamond ticks for OpenCode MCP writes | Session + saved inside `.worx` `snapshots/` | Collapsible **History Drawer** with Affinity-style horizontal scrub slider and 1-tap `Save Snapshot` / `Compare Split-Wipe` |
+| **4. Version Checkpoints (`.worx`)** | Compressed milestone archives inside `history/` (auto every ~20 min active editing, before import/export/MCP writes, or manual `Ctrl+Alt+S`) | Rotated (keep latest ~30 auto; named forever) | **Read-only** preview banner (`Restore Copy` vs. `Return to Live`) so inspecting old work never overwrites live state |
+
+> **Scope & File-Size Rules:**
+> * History scrubbing moves strictly across *past editing states*—it is **not** a document animation or keyframe timeline.
+> 
+> 
+> * Like Affinity's **Save History with Document** option, persist the full Undo/Branch log inside `.worx` only when the user explicitly opts in, accompanied by a clear file-size warning. By default, `.worx` stays lean by saving the active state, named Snapshots, and Version Checkpoints.
+> 
+> 
+
+### 2.2 Three Subtle Rules That Keep History Trustworthy
+
+1. **Gesture Coalescing (Never Burn 200 Steps on One Drag):**
+Dragging a button across the screen emits 90–120 move frames per second. Commit **one** `HistoryEntry` per gesture—record `before_state` on `ACTION_DOWN`, preview live, and push one inverse op on `ACTION_UP`. For rapid numeric scrubbing or live CSS typing inside `sora-editor`, coalesce edits sharing the same `coalesce_key` within a short window (e.g., ~500 ms) so pressing Undo reverts the *word or tweak*, not a single character.
+2. **Atomic OpenCode MCP Batches:**
+When OpenCode patches 4 CSS rules and updates 2 frames via `base_rev`-validated MCP calls, wrap the entire batch into **one** labeled `HistoryEntry` (`"OpenCode: Update card tokens"`). One 2-finger tap cleanly rolls back the entire AI edit if you dislike it.
+3. **Never Pollute Undo With View Changes:**
+Panning, zooming, switching modes (`Vector` → `Layout`), toggling grid lines, expanding a folder in `LayerTreePanel`, or moving a Split-Curtain wipe **must not** push onto the Undo stack.
+
+### 2.3 Lean Rust History Contract (`crates/worx-core/src/history.rs`)
+
+Instead of holding giant `Vec<Node>` clones inside every undo slot, store only changed fields plus an optional branching pointer:
+
+```rust
+pub type HistoryId = u64;
+
+#[derive(Clone, Debug)]
+pub enum UndoOp {
+    TransformBatch(Vec<(u64, [f32; 4], [f32; 4])>), // (node_id, old_bounds, new_bounds)
+    FillChange { node_id: u64, old_argb: u32, new_argb: u32 },
+    CssSheetReplace { old_css: String, new_css: String },
+    WidthStopsReplace { node_id: u64, old_stops: Vec<WidthStop>, new_stops: Vec<WidthStop> },
+    Reparent { node_id: u64, old_parent: Option<u64>, old_idx: usize, new_parent: Option<u64>, new_idx: usize },
+    VisibilityLock { node_id: u64, old_visible: bool, old_locked: bool, new_visible: bool, new_locked: bool },
+    Batch(Vec<UndoOp>), // Wraps multi-node drags and OpenCode MCP writes as 1 atomic step
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryNode {
+    pub id: HistoryId,
+    pub parent: Option<HistoryId>,
+    /// Ordered branch children; active forward path is tracked by `active_child`.
+    /// Old redo branches stay reachable via `Cycle Future` until evicted by cap.
+    pub children: Vec<HistoryId>,
+    pub active_child: usize,
+    pub label: String,
+    pub source_tag: HistorySource, // User | OpenCodeMcp | Import
+    pub coalesce_key: Option<u64>,
+    pub timestamp_ms: u64,
+    pub op: UndoOp,
+}
+
+```
+
+*Why a lightweight arena/index tree instead of a flat linear `VecDeque` alone?*
+A linear `VecDeque` silently discards redo items the second you make one new edit after Undoing. Storing `HistoryNode`s in a bounded arena (capping total nodes at, say, 200 active + optional 100 alternate-branch nodes, pruning oldest leaves first) gives you **Affinity-style `Cycle Future` recovery** at a fraction of a megabyte of RAM.
+
+---
+
+## 3. 90 Hz / 120 Hz Consolidation (One Pipeline, Floor to Flagship)
+
+You do not want two separate renderers—one for your **90 Hz Galaxy Tab S10 FE+** and another for **120 Hz+ tablets**. You want **one unified frame-pacing pipeline** that automatically hits each panel's native ceiling while dropping back to lower Hz during idle moments to preserve battery and thermal headroom.
+
+### 3.1 The Unified Frame Budget
+
+| Display Tier | Refresh Rate | Total Deadline / Frame | Target Rust Core (`render_frame`) | Target Canvas + GPU Record | Headroom for Spikes / GC |
+| --- | --- | --- | --- | --- | --- |
+| **Idle / Reading / CSS Typing** | **30–60 Hz** (ARR idle) | $16.67\text{–}33.33\text{ ms}$ | $< 2.0\text{ ms}$ | $< 4.0\text{ ms}$ | Huge power savings |
+| **Baseline Floor (Tab S10 FE+)** | **90 Hz** | **$11.11\text{ ms}$** | **$\le 1.5\text{ ms}$** | **$\le 3.5\text{ ms}$** | **$\sim 6.1\text{ ms}$** |
+| **Flagship (Tab S11 Ultra, etc.)** | **120 Hz** | **$8.33\text{ ms}$** | **$\le 1.2\text{ ms}$** | **$\le 2.5\text{ ms}$** | **$\sim 4.6\text{ ms}$** |
+| **High-Refresh Future (144 Hz)** | **144 Hz** | **$6.94\text{ ms}$** | **$\le 1.0\text{ ms}$** | **$\le 2.2\text{ ms}$** | **$\sim 3.7\text{ ms}$** |
+
+Notice why targeting **$\le 6\text{–}8\text{ ms}$ total app work** on the Tab S10 FE+ automatically unlocks **120 Hz** smoothness on faster chips: the work budget is already built around the tighter flagship deadline.
+
+### 3.2 Consolidating Android's Refresh-Rate APIs (API 28 → API 36+)
+
+Android introduced multiple refresh-rate APIs across OS versions. Wrap all of them behind **one tiny controller (`FrameRateCoordinator.kt`)** inside `worx-render-android`:
+
+| OS / Surface | API Used | What LinoWorx Requests | Important Gotcha Handled |
+| --- | --- | --- | --- |
+| **Compose 1.9+ UI** | `Modifier.preferredFrameRate(FrameRateCategory.High)` / `(hz)` | `High` while panning, zooming, scrubbing History, or animating drawers; `Default`/`Normal` when idle | Highest vote wins across visible composables; non-multiples $> 60\text{ Hz}$ consolidate to `High` |
+| **Android 15 QPR1+ Views (ARR)** | `View.setRequestedFrameRate(...)` (API 35) + `hasArrSupport()` | Sets `REQUESTED_FRAME_RATE_CATEGORY_HIGH` on `StudioCanvasView` during active motion; feeds `setFrameContentVelocity()` during flings | `setRequestedFrameRate` does **not** propagate from `ViewGroup` to children, and `frameContentVelocity` resets every redraw (update every fling frame) |
+| **Android Window (ARR Power)** | `window.setFrameRatePowerSavingsBalanced(true)` | Keep ARR enabled for battery efficiency on static screens (can toggle off only for latency benchmarking) | System touch boost already lifts to `High` on `ACTION_DOWN` automatically |
+| **API 30–34 Fallback** | `Surface.setFrameRate(peakHz, FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)` | Request `peakHz` (90f or 120f from `display.supportedModes`, never idle `display.refreshRate`) while gesturing; relax after ~2 s idle | If the app misses deadlines, forcing `120 Hz` heats the tablet with zero smoothness gain |
+| **Active S-Pen Ink (Low-Latency)** | `CanvasFrontBufferedRenderer` + `MotionEventPredictor` (`graphics-core`)
+
+ | Bypasses multi-buffered VSync wait completely during `ACTION_MOVE` / `ACTION_HOVER_MOVE` | Keeps ink glued to the nib regardless of whether panel is 90 Hz or 120 Hz |
+
+> **Library Freshness Note:** Your v0.1.0 spec pins `androidx.graphics:graphics-core:1.0.2` (October 2024). As of late 2026, stable **`1.0.4`** (December 2025) and beta **`1.1.0-beta01`** (October 2026) are available—worth moving to `1.0.4` in an isolated dependency PR once M1 runs cleanly.
+> 
+> 
+
+### 3.3 The Two-Speed Render Split (Why Both 90 Hz and 120 Hz Feel Effortless)
+
+Instead of pushing every edit through one heavy loop, split rendering strictly by urgency:
+
+1. **Fast Lane (Front Buffer — Every Stylus Sample):**
+* `ACTION_HOVER_MOVE`, live Pen rubber-bands, `WidthStop` dragging, `Redline` strokes, and Layer drag insertion lines paint strictly inside `FrontBufferInkController.kt` with `requestUnbufferedDispatch()`.
+
+
+* **Zero Rust FFI calls**, zero `String` allocations, zero `saveLayer` blurs.
+
+
+2. **Committed Lane (Main Multi-Buffered `Canvas` + `RenderNode`):**
+* Fires on `ACTION_UP`, Undo/Redo, Layer reorder, History scrub step, or debounced CSS commit (`120 ms`, widening smoothly toward `220 ms` if `getThermalHeadroom(0) > 0.85`).
+
+
+* Uses `BinaryPath` + `geom_rev: u64` (never ASCII SVG strings in the live loop) and caches unchanged artboards inside `android.graphics.RenderNode` (API 29+) so 1-finger pan and 2-finger pinch-zoom only update a matrix transform.
+
+
+3. **Thermal & Quality Step-Down Rules (90 Hz Floor → 120 Hz Flagship):**
+* During **fast pinch-zoom** or when `PowerManager.getThermalHeadroom(0)` (polled single-threaded every 10–15 s) climbs above `0.85`: temporarily drop live Gaussian blur passes and heavy nested `saveLayer` effects (`effect_quality = 1 → 0`) while keeping frame rate locked at **90 Hz / 120 Hz**. Users notice *stutter* immediately; almost nobody notices a slightly simpler blur mid-pinch.
+
+
+4. **History Scrubbing at 90/120 Hz:**
+* Because `HistoryNode` stores compact inverse `UndoOp` deltas (`TransformBatch`, `FillChange`, `WidthStopsReplace`), scrubbing across 60 steps in one thumb drag only mutates dirty `HotNode` fields and marks `PAINT` or `GEOMETRY` flags—no full scene deserialization, no file I/O. Only jump-to-Snapshot or Version Checkpoint preview parses a compressed archive (off the UI thread on the Rust worker).
+
+
+
+---
+
+## 4. Consolidated Smoke-Test Checklist (Before Moving Past M4)
+
+* [ ] **Layer clipping & masks:** Clipping a child inside a Frame uses `clipPath`/`clipRoundRect` with zero full-screen `saveLayer`; hiding a mask shows the diagonal red indicator without deleting masked siblings.
+* [ ] **Layer blend API safety:** Isolated groups with `BlendMode.Multiply` / `ColorDodge` allocate only node-bounded `saveLayer` tiles on API 29+ and degrade gracefully on API 28.
+* [ ] **Virtualized Layer tree:** Scrolling a 500-node flat list in `LayerTreePanel.kt` runs smoothly at 90 Hz on Tab S10 FE+ (and casts `High` frame-rate votes on 120 Hz ARR displays).
+* [ ] **History branching & coalescing:** Undoing 5 steps, drawing a new stroke, and tapping `Cycle Future` restores the prior redo branch; dragging a shape for 2 seconds pushes **1** Undo step, not 180; tap-holding 2 fingers rapidly steps backward through history.
+* [ ] **OpenCode Undo safety:** One MCP write batch changing CSS + 2 frames reverts cleanly in a single 2-finger tap.
+* [ ] **90/120 Hz pacing:** Running `adb shell dumpsys gfxinfo com.worx.linoworx framestats` during pan/zoom, History scrub, and Layer reorder stays comfortably under **$11.11\text{ ms}$ p95** on Tab S10 FE+ (aiming **$\le 8\text{ ms}$** so 120 Hz flagships glide without dropping frames), then drops down toward idle Hz ~2 s after fingers lift.
+
+If you want to visualize how child-based clipping and mask layers behave before locking the exact `LayerTreePanel.kt` icons and drag-target rules, check out [Clipping Masks in Affinity (2026)](https://www.youtube.com/watch?v=JowhYDcFCFY), which walks through nesting, adjusting, and releasing clipped layers cleanly.

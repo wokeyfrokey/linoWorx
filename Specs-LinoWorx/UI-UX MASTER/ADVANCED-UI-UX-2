@@ -1,0 +1,143 @@
+Most design-app UX discussions stop at toolbars, shortcuts, and rounded glass. Those keep you *comfortable*—they rarely save you from the quiet moments where your brain hits friction: wondering if an icon looks slightly crooked, accidentally breaking a button on an off-screen page, pinching in and out twenty times, or squinting to see what OpenCode actually moved by 3 pixels.
+
+Below are **high-leverage, overlooked UI-UX patterns** tailored specifically to **LinoWorx** on a tablet with an S-Pen, organized by the *hidden problem* each one solves—and grounded in your locked Rust + Compose core so none of them require bloating the app with local AI or animation timelines.
+
+---
+
+## 1. Seeing What You Usually Have to Guess (X-Ray & Proof Lenses)
+
+When you stare at your own layout for an hour, your eyes stop noticing flaws. The cleanest fix is letting the canvas temporarily reveal hidden truth right under your S-Pen, then snapping back to quiet art the moment you let go.
+
+* **Split-Curtain Wipe & Pixel-Diff Overlay:**
+* *The problem:* Comparing an edited layout against an imported screenshot or OpenCode's original output by toggling visibility back and forth forces your short-term memory to spot 2-pixel shifts—and humans are terrible at that.
+* *How it works:* Float a draggable frosted vertical bar across the canvas: left side shows the baseline snapshot/screenshot underlay, right side shows your live canvas. Flip on a **"Difference" toggle** (`android.graphics.BlendMode.DIFFERENCE`, available on API 29+—so add a guard if supporting `minSdk = 28`) and identical areas go pitch black while every shifted border or tweaked radius glows bright white.
+
+
+
+
+* **Live Fluidity / Breakpoint Stress Handle:**
+* *The problem:* Designers clone three separate artboards (Phone, Tablet, Desktop) just to check if a navbar collapses—then have to edit every copy.
+* *How it works:* Add a subtle draggable resize handle on the right edge of any Flexbox/Grid container backed by `taffy`. Pulling it across widths shows breakpoint ticks along the top edge and automatically hatches any child node whose text wraps awkwardly or overflows its container—testing responsiveness on *one* live frame.
+
+
+
+
+* **CSS Token "Blast Radius" Pulse:**
+* *The problem:* Editing `--space-md` from `16px` to `20px` inside a global stylesheet feels blind—you fix the card in front of you and accidentally break a footer scrolled out of view.
+* *How it works:* Resting your cursor or hovering on any `:root` variable inside `sora-editor` gently pulses every node across every artboard inheriting that token and shows a compact badge (`14 nodes · 3 frames`). One glance stops unintended regressions.
+
+
+
+
+* **Optical, Contrast & "True mm" Lenses (GPU-Cheap):**
+* **Optical-center snapping:** A triangular "Play" icon centered mathematically inside a circle always looks noticeably shifted left because more visual mass sits on the flat left side. Offering an optional optical/visual-center guide lets icons *feel* balanced beside text cap-heights.
+* **Accessibility heat lens:** One toggle stamps live WCAG contrast badges (`4.8:1 AA`, `2.7:1 FAIL`) between text and fill pairs, flags tap targets smaller than `48×48 dp`, and simulates color blindness (Deuteranopia/Protanopia/Tritanopia) using a single 4×5 `ColorMatrixColorFilter` on `android.graphics.Canvas`.
+
+
+* **Physical 1:1 scale preview:** Zoom an artboard so `1 mm` equals `1 mm` on glass using `DisplayMetrics.xdpi` / `ydpi` to check real thumb readability. *(Because panel DPI metadata can drift slightly on some Android devices, pair it with a one-time ruler calibration offset.)*
+
+
+
+---
+
+## 2. Speed Without Looking Away From the Nib
+
+Every time your eyes jump from the S-Pen tip to a sidebar icon, you lose a tiny slice of spatial focus. Three interaction ideas keep your eyes glued to the artwork:
+
+* **Radial Marking Menus (Muscle Memory Over Hunting):**
+* *Why it matters:* Human spatial memory remembers *direction* far faster than it finds text in a list. Instead of always traveling to the left floating toolbar, long-pressing the canvas (or combining the side button with a tiny drag) blooms a lightweight 8-slice ring *centered right around your nib* (e.g., *Group, Duplicate, Union, Subtract, Flip, Isolate, Note, Lock*). After a week of use, you flick straight northeast without waiting to read the label.
+
+
+
+
+* **Scribble-to-Delete & Lasso-to-Select (Pure Math, Zero AI):**
+* *How it works:* Crossing a quick zig-zag scribble directly over a layer or redline pin deletes/archives it; drawing a rough loop selects awkward shapes buried underneath transparent frames. Because you only check direction reversals and bounding overlap inside `rstar`, this costs virtually zero CPU and respects your no-local-AI boundary.
+
+
+
+
+* **Voice-to-Redline Note (No Keyboard Break):**
+* *The problem:* Circling eight spacing bugs on a screenshot feels effortless with the S-Pen—until you have to stop, tap each pin, and peck eight descriptions on a tablet keyboard.
+* *How it works:* Tap-hold a redline pin badge and speak (*"Tighten bottom padding to 16dp to match the header"*) using Android's built-in `SpeechRecognizer` (`createOnDeviceSpeechRecognizer()` on API 33+, falling back to typing or `EXTRA_PREFER_OFFLINE` with careful `ERROR_LANGUAGE_NOT_SUPPORTED` handling where local language packs aren't installed). Zero bundled LLM, and clean text lands straight in your OpenCode handoff notes.
+
+
+* **Subtle Haptic Detents (With a Real Tablet Caveat):**
+* Tiny tactile ticks when snapping to `0°`, equal card gaps, or CSS tokens make digital glass feel mechanical. *Hardware honesty:* Galaxy Tab S10 FE series devices include touch vibration on Android 15, though tablet vibration motors are generally softer and less crisp than flagship phone linear motors—so keep haptics subtle, optional, and paired with a clear visual flash so you aren't relying on feel alone.
+
+
+
+---
+
+## 3. Pro Vector & CSS Shortcuts Most Hybrid Apps Miss
+
+Think of how often users fight clumsy dialogs rather than drawing. These three patterns remove the dialog altogether:
+
+* **Curvature Combs for Logos (`kurbo`):**
+* *What it is:* Borrowed from industrial car/product design, a **curvature comb** draws tiny perpendicular spikes along any Bézier curve. Where a curve bends sharply, the spikes grow long; where it flattens, they shrink.
+
+
+* *Why it helps:* Your naked eye easily misses an awkward kink or flat spot inside a custom icon until it's blown up on a hero banner. Toggling the comb on hover turns wobbles into obvious sawtooth jumps instantly.
+
+
+* **"Coloring-Book" Shape-Builder Over Boolean Menus:**
+* *The problem:* Almost nobody reliably guesses whether overlapping shapes need *Subtract* or *Exclude* on the first try.
+* *How it works:* Let the S-Pen literally drag a line across overlapping regions to weld them together—or hold `Alt` on your thumb puck to carve them away. (Engineering note: don't assume `kurbo` `0.11` ships interactive planar subdivision out of the box—its boolean tracking history highlights how robust curved-edge subdivision needs dedicated helper logic or a specialized crate verified during M2.)
+
+
+
+
+* **Smart Sibling Extraction & Live State Matrix:**
+* **Pattern-to-class nudge:** Tweak corner radius or padding on one button in a row of five identical classless buttons, and a quiet pill asks: *"Match 4 similar siblings / extract `.btn-chip`?"* Visual tinkering turns directly into clean `lightningcss` architecture.
+
+
+* **Single-source state grid:** Instead of cloning four frames for a button's `Default`, `Pressed`, `Disabled`, and `Dark` states, render *one* `slotmap` node four times side-by-side inside a compact preview strip by swapping `lightningcss` pseudo-class and theme tokens live.
+
+
+
+
+
+---
+
+## 4. Calm Time, Memory & Split-Screen Choreography
+
+* **Visual Undo "Time-Travel" Scrubber (Strictly History, *Not* Document Animation):**
+* *The problem:* Hammering 2-finger Undo twenty times blindly is nerve-wracking because you can't see *where* the layout stopped looking good.
+* *How it works:* Reveal a slim horizontal scrubber connected to your bounded 200-entry `VecDeque` undo stack, with tiny diamond ticks marking named checkpoints and OpenCode MCP writes. Drag your thumb to watch past frames flip smoothly like a film reel without crossing your non-goal against document animation timelines.
+
+
+
+
+* **Dirty-Diff Focus Mode (For OpenCode Reviews):**
+* Returning to a complex screen after an OpenCode update—or reviewing your own edits before export—can feel like "Where's Waldo?" One toggle dims untouched nodes to `~0.35f` alpha and outlines only changed elements (green = added, amber = modified, dashed ghost = removed).
+
+
+* **Pinnable Corner Reference + Named Camera Bookmarks:**
+* Pin any cropped inspiration or screenshot snippet into a tiny movable card that ignores pan and zoom, and bind favorite camera crops (`Hero`, `Icon Sheet`, `Footer`) to quick jump pills or `Alt+1–9` so you stop making yourself dizzy pinching across massive boards.
+
+
+* **Width *and* Height Window Choreography (`WindowSizeClass`):**
+* Apps routinely adapt to `Compact` (< 600dp), `Medium` (600–840dp), and `Expanded` (≥ 840dp) **width**—and completely forget **height**. When you dock Chrome or OpenCode beneath or beside LinoWorx in Samsung split-screen, width can stay `Expanded` while height drops into `Compact` (< 480dp), which would squash a bottom-docked CSS sheet (`sora-editor`) down to two unreadable lines. Observing both axes via `currentWindowAdaptiveInfo().windowSizeClass` lets the shell automatically swing the CSS editor into a **side rail** whenever height gets tight.
+
+
+
+
+
+---
+
+## 5. Practical Priority Map (Avoiding Scope Creep)
+
+Not every great UX idea belongs in v0.1.0. Grouping them by engineering cost keeps your milestones healthy:
+
+| Timing | Features Worth Including | Why Now vs. Later |
+| --- | --- | --- |
+| **Bake In Early (M3–M4)** | `WindowSizeClass` width+height switching, token "blast radius" highlight, optical-center guides, subtle haptic toggle | Cheap to build right when layout, `lightningcss`, and Compose shells are first wired
+
+ |
+| **Mid-Stage Gold (M5–M6)** | Split-curtain wipe + `BlendMode.DIFFERENCE` overlay, Dirty-Diff Focus, Breakpoint stress handle, Undo scrubber, Voice-to-Redline | Directly amplifies OpenCode audits and the 200-entry undo stack once snapshots exist
+
+ |
+| **High-Craft Polish (v1.x+)** | Radial marking menus, scribble-to-delete/lasso, curvature combs, Shape-Builder dragging, Live State Matrix, Accessibility & "True mm" lenses | High delight, higher edge-case testing—save until core editing feels rock solid on glass |
+
+Which slice catches your eye most for LinoWorx's first "wow" feel—the **X-Ray/Diff lenses** (split-curtain wipe, token blast radius, fluidity handle) or the **nib-first interaction tools** (marking menu, scribble-to-delete, Undo time-travel scrubber)?
+
+If you plan to tune optional haptic snap detents alongside those interactions on your Galaxy Tab, this short walkthrough covers [enabling or disabling vibrations on touch on Samsung Galaxy tablets](https://www.youtube.com/watch?v=FlFtu4FIVGw), which helps you confirm how Samsung's One UI system vibration toggle interacts with in-app feedback.

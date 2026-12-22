@@ -1,0 +1,191 @@
+### 1. Why Dual-Language Design Apps Decay (Before We Fix Anything)
+
+When you build a project solo, your head acts as the glue holding every hidden rule together. Six months from now—or the first week a second developer or an AI agent like OpenCode opens the repository—that invisible glue evaporates.
+
+In a hybrid **Rust + Kotlin** tablet studio, bugs rarely appear as dramatic crashes in one isolated function. Instead, they usually creep in at **the seams**:
+
+* **Contract drift:** Someone adds a field in `engine/src/lib.rs`, forgets to re-run `scripts/build-android.sh`, and Kotlin either fails to compile or silently links against an outdated `libstudio_engine.so`.
+
+
+* **Boundary erosion:** Under deadline pressure, a developer writes "just one quick regex" for CSS inside Kotlin or computes a box width inside Jetpack Compose—creating two competing sources of truth.
+
+
+* **Silent file corruption:** A refactor renames a field inside `engine/src/scene.rs` without bumping `schema_version`, breaking saved documents from earlier builds.
+
+
+* **Platform & pre-1.0 churn:** Both Android's native binary requirements and pre-1.0 Rust crates (`uniffi`, `lightningcss`) change out from under you even if nobody touches your app's code.
+
+Good developer maintainability is simply **replacing human memory with automated guardrails** so the right thing to do is also the easiest thing to do.
+
+---
+
+### 2. Turn Architecture Rules Into Automated Checks (Not Just Docs)
+
+A README table saying *"Please do not parse CSS in Kotlin"* works on Day 1 and gets ignored by Month 3. People forget; compilers and test runners don't. Think of architectural tests like guardrails on a mountain road—they let developers move fast because the edges catch mistakes automatically.
+
+#### On the Kotlin Side: Structural Tests (`Konsist`)
+
+**Konsist** is a lightweight structural linter for Kotlin (similar to ArchUnit in Java) that runs right inside your normal JUnit unit tests. Instead of relying on code reviewers to memorize your package layout, you write short, readable assertions that verify the project structure on every pull request:
+
+* Every file in `ui/` must **not** import `uniffi.*` or touch the Rust engine directly—everything flows through `StudioViewModel.kt`.
+* No file outside `editor/` or `bridge/` should hold raw CSS parsing helpers or regexes matching CSS declarations.
+* Every `@Composable` panel using colors or spacing pulls from your theme token package rather than scattered raw hex literals (which can also be paired with **custom Android Lint rules** or **Detekt**).
+
+#### On the Rust Side: Module Walls & Adapter Isolation
+
+Keep every external library wrapped behind a single dedicated module—`lightningcss` only inside `css_engine.rs`, `taffy` only inside `layout.rs`, `kurbo` only inside `vector.rs`, and `usvg` only inside `svg_io.rs`. In fact, if you enforce a simple rule in code review—*"no external crate types (`taffy::NodeId`, `kurbo::BezPath`, `slotmap::NodeKey`) may appear in public function signatures outside their owning module or inside `uniffi_types.rs`"*—you gain the power to swap or upgrade an entire crate while editing **one file**, leaving Kotlin and `scene.rs` completely untouched.
+
+Run `cargo clippy --workspace --all-targets -- -D warnings` in CI, and configure lint rules against disallowed patterns (such as `std::rc::Rc` or `std::cell::RefCell` in `scene.rs`) rather than relying only on prose prohibitions. Note that you should avoid blindly slapping `#![forbid(unsafe_code)]` on `engine/src/lib.rs` itself without testing, because UniFFI's generated FFI scaffolding handles raw C-boundary calls; apply strict safe-Rust checks to your domain modules (`scene.rs`, `layout.rs`, `css_engine.rs`, `vector.rs`, `opencode_bridge.rs`) instead.
+
+---
+
+### 3. Five-Minute Developer Onboarding & "Why" Documentation
+
+If a new developer spends their first two days fighting mismatched NDK versions, Rust toolchains, and Gradle plugins, they will hesitate to run tests—and the whole safety net collapses.
+
+#### Reproducible Tooling (One Source of Truth)
+
+Commit these pinning files right at the repository root so every laptop and CI runner builds identically:
+
+* **`rust-toolchain.toml`** — Pins the exact Rust compiler version, `aarch64-linux-android` target, and `clippy` / `rustfmt` components.
+* **`Cargo.lock`** — Commit it! Since this repository ships an application binary (`libstudio_engine.so`) rather than a reusable library crate, locking transitive versions prevents surprise breakages on a fresh clone.
+* **`gradle/libs.versions.toml`** — Centralizes every Android library and plugin version (Compose BOM, `graphics-core`, `input-motionprediction`, `sora-editor`, `jna`) in one readable file instead of scattering strings across Gradle scripts.
+* **Single Entry-Point Script (`scripts/verify.sh` or `Justfile`)** — Wraps the exact checks CI runs (`cargo fmt --check`, `cargo clippy`, `cargo test`, binding-drift check, `./gradlew testDebugUnitTest`) so developers never have to memorize five separate commands.
+* **Automated Binding Generation Check:** In CI, run `uniffi-bindgen` and immediately execute `git diff --exit-code app/src/main/java/com/studio/designer/bridge/EngineBindings.kt`. If someone changed a `#[uniffi::export]` signature without regenerating bindings, CI fails with a crystal-clear message telling them to run `scripts/build-android.sh`.
+
+
+
+#### Architecture Decision Records (`docs/adr/`)
+
+Code comments explain *what* a line does; **ADRs** are tiny, immutable 1-page Markdown files explaining *why* a choice was made and what alternatives were rejected. Without them, every ambitious new developer eventually tries to "improve" the codebase by re-introducing something you already ruled out for a good reason.
+
+Start with five 15-line ADRs:
+
+1. `0001-no-skia-safe-in-rust.md` — Why rendering uses Android's built-in `Canvas` via flat `DrawCommand` lists rather than linking `skia-safe` into the NDK binary.
+
+
+2. `0002-flat-slotmap-arena.md` — Why nodes live in a `slotmap` arena with `u64` FFI handles instead of `Rc<RefCell<T>>` graphs.
+
+
+3. `0003-offline-first-opencode-bridge.md` — Why OpenCode/MCP runs on the host machine via revision-checked bundles rather than embedding inference on the tablet.
+4. `0004-optimistic-base-rev-conflicts.md` — Why every external write must carry `base_rev` and wrap into a single undoable `HistoryEntry`.
+5. `0005-separate-app-engine-schema-versions.md` — Why the app, UniFFI contract, `.vui` file format, MCP protocol, and onboarding flags version independently.
+
+#### `AGENTS.md` (Onboarding for AI Maintainers Too)
+
+Because OpenCode itself will often read and patch this repository, keep a short, strictly factual `AGENTS.md` at the repo root listing:
+
+* The Layer Boundary table (exact file ownership and hard prohibitions).
+
+
+* Exact test and build commands (`cargo test --workspace`, `bash scripts/build-android.sh`, `bash scripts/inject-tab.sh ui`).
+
+
+* Rules for deterministic output (sorted `BTreeMap` JSON keys, 2-decimal floats in `opencode_bridge.rs`) and `schema_version` migrations.
+
+---
+
+### 4. The Four Real-World Upgrade Traps (2026 → 2027+)
+
+Most future breakage in a Rust + Android app isn't caused by bugs in your math—it comes from platform policies and fast-moving dependencies shifting underneath your pinned setup. Here are the four concrete traps sitting ahead of your current locked spec:
+
+#### Trap 1: Android 16 KB Memory Page Alignment (Deadline: Feb 1, 2027)
+
+**The why:** Older Android phones divided RAM into **4 KB** pages. Newer Android hardware uses **16 KB** pages for speed and efficiency. A compiled C/Rust `.so` library is sliced along those page boundaries when loaded into memory—if your `.so` segments are aligned only to 4 KB, newer devices may reject it or fall back to compatibility mode. Starting **February 1, 2027**, Google Play requires app updates to support 16 KB memory page sizes.
+
+**What to watch in your spec:** Your spec pins NDK `27.2.12479018` (r27), which does **not** align ELF binaries to 16 KB by default. You have two clean fixes:
+
+* Add a `.cargo/config.toml` file setting linker flags for Android targets:
+```toml
+[target.'cfg(target_os = "android")']
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,common-page-size=16384"]
+
+```
+
+
+* Or upgrade your pinned NDK to **r28+** (which defaults to 16 KB alignment), and make sure your Android Gradle Plugin (AGP) is **8.5.1 or higher** so uncompressed `.so` files are zip-aligned correctly inside the APK.
+* **CI guardrail:** Add a verification step using `zipalign` or `check_elf_alignment.sh` on the built release APK so a future transitive library can't quietly break 16 KB compliance.
+
+#### Trap 2: Google Play Target API 36 (Android 16)
+
+Your spec currently sets `compileSdk = 35`, which works fine for local sideloading onto your Galaxy Tab S10 FE+. However, since **August 31, 2026**, new apps and updates submitted to Google Play must target **API 36 (Android 16)**. Plan a clean migration ticket before ever distributing on Play—specifically testing **mandatory edge-to-edge layout insets** (so floating glass bars never collide with system bars) and **Android 16 local-network protections** (which can affect `LocalBridgeClient.kt` if it talks over LAN HTTP instead of `adb reverse`).
+
+#### Trap 3: Pre-1.0 & Alpha Rust Crates (`uniffi`, `lightningcss`)
+
+Both core bridge/CSS crates move fast and have breaking updates:
+
+* **`uniffi`:** Your spec pins `0.28` (originally released in 2024). As of late 2026, `uniffi-rs` is at `0.32.x`–`0.33.0` and still pre-1.0, with documented breaking changes across upgrades (such as module naming defaulting to library name rather than package name, `disable_java_cleaner` renamed to `java_8_compatible`, removal of `--lib-file` in `uniffi-bindgen`, and a global `--config` format). Note that newer releases also add **`uniffi_parse_rs`** (generating metadata directly from Rust source without compiling first) and an experimental JNI-based Kotlin backend (**`uniffi-bindgen-kotlin-jni`**) that may eventually cut JNA overhead.
+
+
+* **`lightningcss`:** Your spec pins `1.0.0-alpha.63`; as of August 2026, crates.io is still on alpha (`1.0.0-alpha.72`). Because alpha crates can ship parser behavior shifts or panics on edge-case inputs, isolate it completely inside `css_engine.rs` and cover every CSS feature your studio relies on with unit tests.
+
+
+
+**Upgrade rule:** **Never bundle dependency upgrades with feature work.** Upgrade `uniffi` (or `lightningcss`, or `cargo-ndk`, which as of November 2026 is at `4.1.2` requiring Rust 1.86+) in its own isolated PR. That way, if something breaks on the Galaxy Tab, `git bisect` immediately blames one clean commit.
+
+#### Trap 4: Mixing Up Independent Version Numbers
+
+Think of your project like a house: repainting the front door shouldn't require renumbering the street address or changing the electrical voltage. Merging everything into one "v0.3.0" integer causes painful migrations. Maintain **five separate version numbers** explicitly:
+
+| Version Identifier | Lives In | Bump When... | Why It Must Stay Separate |
+| --- | --- | --- | --- |
+| **App Release** (`versionName` / `versionCode`) | `app/build.gradle.kts` / CI | Any APK pushed to the Galaxy Tab | Tracks binary updates and monotonic OTA installs |
+| **Engine Contract** (`engine_api_version`) | `get_engine_info()` in `lib.rs` | Any `#[uniffi::export]` breaking change | Lets Kotlin check compatibility before invoking new calls |
+| **Document Schema** (`schema_version`, `min_supported_version`) | `engine/src/scene.rs` & `.vui`
+
+ | Changing serialized node fields or layout JSON | Ensures old user projects always run through `v1 → v2` migrations |
+| **OpenCode / MCP Protocol** | `tools/studio-mcp/` & `manifest.json` | Changing MCP tools or Handoff Bundle structure | Keeps `protocol: "auto"` working smoothly across host/tablet updates |
+| **Onboarding State** (`onboardingVersion`) | `OnboardingState.kt` (`DataStore`) | Adding a new major UI feature worth a 1-card tip | Avoids forcing existing users through Day-1 setup again |
+
+---
+
+### 5. A Testing Pyramid That Stays Fast
+
+A classic mistake on tablet apps is trying to test geometry, CSS, and layout through slow Android emulators. Your biggest long-term advantage is that **your Rust core knows nothing about Android**. Lean into that split:
+
+1. **Fastest Layer — Rust Core (`cargo test --workspace`, seconds):**
+* **Fixture-based migration tests:** Store frozen historical snapshots (`tests/fixtures/scene_v1.json`, and later `v2`, `v3`...) and assert that *every* old file loads cleanly into the latest `SlotMap` without dropping `extra` metadata. Never delete old fixtures!
+* **Golden (snapshot) tests:** Feed fixed scenes and CSS sheets into `svg_io.rs` and `opencode_bridge.rs` and assert exact byte-for-byte output so unintended diffs in `diff.json` or `spec.css` are caught immediately.
+* **Degenerate-input stress tests:** Test zero-length Bézier normals, negative `WidthStop` values, non-overlapping booleans, deeply nested Flexbox trees (`> 64` depth), and malformed CSS strings.
+
+
+
+
+2. **Fast JVM Layer (`./gradlew testDebugUnitTest`, seconds):**
+* **Konsist** package-boundary checks.
+* **Input state-machine tests:** Feed synthetic `MotionEvent` sequences (hover → palm touch → stylus down → `ACTION_CANCEL` → stylus up) into `InputGestureRouter` to verify palm rejection and side-button latching without touching hardware.
+* **Conflict tests:** Verify `base_rev` mismatch responses from the MCP bridge endpoint and `DataStore` onboarding preference migrations.
+
+
+3. **Targeted On-Device Checks (Galaxy Tab S10 FE+):**
+* Reserve manual and instrumented checks strictly for things a desktop CPU cannot simulate: `CanvasFrontBufferedRenderer` visual tearing/latency, Samsung One UI Air Command side-button quirks, DeX keyboard shortcuts, and confirming 16 KB alignment (`adb shell getconf PAGE_SIZE` on 16 KB test environments).
+
+
+
+---
+
+### 6. Security, Licensing & Observability Basics
+
+* **Automated License & Vulnerability Scans:** Because `lightningcss` carries an **MPL-2.0** license (and Cargo/Gradle pull dozens of transitive dependencies), running `cargo-deny` (or license checks) and `cargo-audit` in CI on a weekly schedule catches both known security advisories and surprise license shifts before you ever decide to redistribute the app commercially.
+* **Keystore & Secret Hygiene:** Keep `studio-dev.keystore` out of Git completely (inject via `KEYSTORE_BASE64` in GitHub Secrets). Never commit tokens for private GitHub repos or MCP pairing keys—keep runtime secrets inside Android's encrypted storage and let `DevToolsDrawer.kt` rotate or clear them cleanly.
+* **Actionable Errors Over Silent Swallowing:** Every Rust `EngineError` (via `thiserror`) should map to a structured code, human-readable message, and optional source location (`line`, `column`, or `node_id`)—never a bare `String` or `.unwrap()` across the FFI boundary (a Rust panic unwinding across UniFFI crashes the Android process immediately). Log recent structured errors into a small ring buffer viewable inside `DevToolsDrawer.kt` with a 1-tap **"Copy Diagnostic Report"** button so bugs spotted on the couch can be handed straight to OpenCode without plugging in USB.
+* **Feature Flags for Risky Migrations:** Wrap experimental capabilities (such as swapping `uniffi` JNA for JNI, or enabling multi-node MCP write batches) behind clean toggles inside `DevToolsDrawer.kt` so maintainers can test safely on the S10 FE+ and roll back in one tap without reverting a release.
+
+---
+
+### 7. Developer PR Gate Checklist (Copy Into `.github/pull_request_template.md`)
+
+* [ ] Changes respect the Layer Boundary Rules (no Rust math duplicated in Kotlin; no `taffy`/`kurbo`/`lightningcss` types leaked into `uniffi_types.rs` or `scene.rs`).
+
+
+* [ ] If any `#[uniffi::export]` signature changed: `bash scripts/build-android.sh` was run and `EngineBindings.kt` regenerated cleanly.
+
+
+* [ ] If any serialized `Node` or `.vui` field changed: `schema_version` was bumped, a migration function added, and a frozen fixture test added to `engine/tests/fixtures/`.
+* [ ] `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` pass.
+
+
+* [ ] `./gradlew testDebugUnitTest` (including Konsist architecture rules) passes.
+* [ ] Dependency bumps (if any) are isolated from feature logic, and new `.so` changes stay 16 KB page-aligned.
+
+Would you like me to draft the concrete starter files for those developer guardrails—specifically **`.github/pull_request_template.md` + `AGENTS.md` + the 5 short ADRs**—or write the **Konsist architecture test + `.cargo/config.toml` (16 KB alignment)** snippet next?

@@ -1,0 +1,115 @@
+### 1. System Architecture & Layer Boundaries
+
+The project is split into two strictly separated layers communicating across a flat **UniFFI** boundary:
+
+* **Headless Rust Core (`engine/` — `libstudio_engine.so`):** Owns all state, math, layout, CSS parsing, SVG I/O, spatial indexing, and OpenCode diff/bundle generation. Zero rendering or UI dependencies (`skia-safe` is explicitly excluded).
+* **Native Android Tablet Shell (`app/` — Kotlin / Jetpack Compose):** Owns 90Hz hardware-accelerated rendering (`android.graphics.Canvas`), low-latency S-Pen front-buffer ink (`CanvasFrontBufferedRenderer`), gesture arbitration, `sora-editor`, and file/LAN I/O for OpenCode bundles.
+
+| Responsibility | Owner File | Hard Boundary |
+| --- | --- | --- |
+| Scene graph (`slotmap`), undo/redo (`VecDeque`, cap 200) | `engine/src/scene.rs` | No hierarchy mutations in Kotlin; no raw pointers or `Rc<RefCell<T>>` |
+| Flexbox / CSS Grid layout (`taffy`) | `engine/src/layout.rs` | No layout box calculation in Compose; max recursion depth 64 |
+| CSS-like sheets, `--token` vars, cascade (`lightningcss`) | `engine/src/css_engine.rs` | No regex CSS parsing in Kotlin; keep last valid state on syntax error |
+| Bézier paths, booleans, width-spline envelopes (`kurbo`) | `engine/src/vector.rs` | No manual curve-clipping math in Kotlin |
+| SVG import (`usvg`) & clean SVG export | `engine/src/svg_io.rs` | Deterministic standalone SVG output |
+| Spatial hit-testing & snap guides (`rstar`) | `engine/src/spatial.rs` | Excludes hidden and locked nodes |
+| OpenCode diffs, redline manifest & handoff prompt | `engine/src/opencode_bridge.rs` | Deterministic output (sorted JSON keys, 2-decimal floats) |
+| Canvas rendering & screenshot underlay | `app/.../canvas/StudioCanvasView.kt` | Built-in `android.graphics.Canvas` (Skia-backed, 0 MB NDK bloat) |
+| 90Hz S-Pen hover rings, preview ink & redlines | `app/.../canvas/FrontBufferInkController.kt` | Never block the UI thread on Rust FFI per hover event |
+| Auto-generated FFI glue | `app/.../bridge/EngineBindings.kt` | Never edit manually; regenerate via `scripts/build-android.sh` |
+
+---
+
+### 2. Repository Directory Layout
+
+```text
+vector-ui-studio/
+├── Cargo.toml                                  # Rust workspace root (members = ["engine"])
+├── engine/
+│   ├── Cargo.toml                              # studio_engine v0.2.0 (cdylib + rlib)
+│   ├── build.rs                                # UniFFI scaffolding hook
+│   └── src/
+│       ├── lib.rs                              # Public #[uniffi::export] engine facade
+│       ├── uniffi_types.rs                     # Flat DTOs (DrawCommand, BridgeBundle, etc.)
+│       ├── scene.rs                            # SlotMap<NodeKey, Node> + Undo/Redo + baseline snapshot
+│       ├── layout.rs                           # Taffy Flexbox/Grid bridge
+│       ├── css_engine.rs                       # lightningcss parser & token resolver
+│       ├── vector.rs                           # kurbo Bézier math, width-splines & booleans
+│       ├── svg_io.rs                           # usvg importer & deterministic SVG serializer
+│       ├── spatial.rs                          # rstar R-tree index
+│       └── opencode_bridge.rs                  # Diff engine & OpenCode Handoff Bundle emitter
+├── app/
+│   ├── build.gradle.kts                        # compileSdk 35, minSdk 28, Compose, sora-editor, JNA
+│   └── src/main/
+│       ├── jniLibs/arm64-v8a/
+│       │   └── libstudio_engine.so             # Compiled Rust core for Galaxy Tab S10 FE+
+│       └── java/com/studio/designer/
+│           ├── MainActivity.kt                 # Edge-to-edge host + DeX keyboard shortcut router
+│           ├── bridge/
+│           │   └── EngineBindings.kt           # Generated UniFFI Kotlin bindings
+│           ├── opencode/
+│           │   ├── BundleExporter.kt           # Writes .opencode/ui_bridge/<bundle_id>/
+│           │   ├── ScreenshotImporter.kt       # Loads PNG/JPG underlay (max 4096 px GPU cap)
+│           │   └── LocalBridgeClient.kt        # Optional LAN/ADB-forwarded sync client
+│           ├── state/
+│           │   └── StudioViewModel.kt          # Engine handle, selection, DrawCommand snapshot
+│           ├── canvas/
+│           │   ├── StudioCanvasView.kt         # Hardware-accelerated Canvas renderer
+│           │   ├── FrontBufferInkController.kt # CanvasFrontBufferedRenderer + MotionEventPredictor
+│           │   ├── ReferenceUnderlayLayer.kt   # Locked translucent screenshot underlay + pixel grid
+│           │   └── InputGestureRouter.kt       # Stylus vs. finger pan/zoom/tap arbitration
+│           ├── editor/
+│           │   └── CssSheetEditor.kt           # sora-editor (120 ms debounced sync to Rust)
+│           └── ui/
+│               ├── StudioScaffold.kt           # 13.1" landscape workspace host
+│               ├── FloatingToolbar.kt          # Select(V), Node(A), Pen(P), Width(W), Text(T), Frame(F), Measure(M), Redline(R)
+│               ├── LayerTreePanel.kt           # Collapsible hierarchy, visibility & lock controls
+│               ├── InspectorDrawer.kt          # Fills, strokes, effects, Flexbox/Grid, text
+│               └── OpenCodeBridgeDrawer.kt     # Import screenshot/bundle, diff preview, export (Ctrl+E)
+└── scripts/
+    └── build-android.sh                        # cargo-ndk build + uniffi-bindgen Kotlin generation
+
+```
+
+---
+
+### 3. Core Data & Render Contracts
+
+* **Scene Graph (`engine/src/scene.rs`):** Flat `SlotMap<NodeKey, Node>` with `u64` FFI handles (`NodeKey::data().as_ffi()`). Node kinds: `Frame`, `Shape`, `Path`, `Text`, and `Annotation(RedlineNote)`. Stores `baseline_scene_json` at import time for exact diffing.
+* **Render Stream (`DrawCommand`):** Rust resolves layout, CSS cascade, and variable-width spline contours, emitting a flat `Vec<DrawCommand>` (`PushClip`, `PopClip`, `PushLayerEffect`, `PopLayerEffect`, `FillPath`, `StrokePath`, `DrawText`, `DrawPinBadge`) painted directly by `StudioCanvasView.kt`.
+* **OpenCode Handoff Bundle (`.opencode/ui_bridge/<bundle_id>/`):**
+* `manifest.json` — Target stack (`compose`, `qml`, `godot`, `web`), mode, canvas dimensions, changed node IDs.
+* `spec.css` — `:root` semantic tokens + consolidated rulesets.
+* `scene.json` — Full flat scene graph (`schema_version: 1`) with resolved Taffy bounding boxes.
+* `diff.json` — Minimal added/modified/removed patch list vs. `baseline_scene_json`.
+* `assets/*.svg` — Standalone vector exports.
+* `annotated.png` — Flattened underlay + S-Pen redlines + numbered pin badges (in screenshot audit mode).
+* `handoff_prompt.md` — Deterministic consolidation prompt referencing exact files, token deltas, and pin notes.
+
+
+
+---
+
+### 4. Environment Bootstrap & Build Pipeline
+
+```bash
+# 1. Install Android target & cargo-ndk
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+
+# 2. Point to NDK r27+
+export ANDROID_NDK_HOME="$HOME/AppData/Local/Android/Sdk/ndk/27.2.12479018"
+
+# 3. Scaffold workspace directories
+mkdir -p engine/src app/src/main/java/com/studio/designer/{ui,canvas,editor,state,bridge,opencode}
+mkdir -p app/src/main/jniLibs/arm64-v8a scripts
+
+# 4. Verify & build
+cargo test --workspace
+bash scripts/build-android.sh
+./gradlew :app:assembleDebug
+```[cite: 1]
+
+Whenever you're ready to start generating the actual files, let me know which layer you want to scaffold first—the **Rust workspace (`Cargo.toml` + `engine/src/`)** or the **Android shell (`app/` + `scripts/build-android.sh`)**.
+
+```

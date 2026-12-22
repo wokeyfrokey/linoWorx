@@ -1,0 +1,57 @@
+### 1. Schema & Serialization Evolution (`scene.rs`, `opencode_bridge.rs`)
+
+* **Versioned Envelopes:** Include both `schema_version` and `min_supported_version` in `scene.json` and `manifest.json`.
+* **Lossless Round-Tripping:** Use `#[serde(default)]` on new fields and `#[serde(flatten)] pub extra: BTreeMap<String, serde_json::Value>` on `Node` and `Manifest` structs so unknown properties from newer versions or OpenCode metadata aren't silently stripped on re-export.
+* **Deterministic Migrations:** Maintain an explicit migration chain (`v1 -> v2 -> ...`) in `engine/src/scene.rs` covered by fixture-based unit tests in `cargo test`.
+* **Stable Diffs:** Use `BTreeMap` (sorted keys) and normalize float precision to 2 decimal places across `scene.json`, `diff.json`, and `spec.css` so OpenCode diffs remain minimal and token-efficient.
+
+---
+
+### 2. UniFFI & FFI Boundary Stability (`lib.rs`, `uniffi_types.rs`)
+
+* **Strict Type Isolation:** Never expose internal crate types (`slotmap::NodeKey`, `taffy::NodeId`, `kurbo::BezPath`, `lightningcss` AST) across UniFFI. Keep all FFI payloads flat (`u64` handles, `DrawCommand`, `BridgeBundle`).
+* **Tagged Extensible Payloads:** Use internally tagged JSON enums (`#[serde(tag = "type")]`) for `kind_json` and extensible node properties so adding future primitives (e.g., Components, Gradients, Masks) doesn't break existing UniFFI method signatures.
+* **Capability Handshake:** Expose a lightweight `get_engine_info()` returning `engine_version`, `schema_version`, and supported `target_stacks` so the Kotlin shell can feature-gate UI controls cleanly.
+
+---
+
+### 3. Dependency Isolation & Toolchain Pinning
+
+* **Internal Adapter Wall:** Wrap every fast-moving crate—especially `lightningcss` (`1.0.0-alpha.63`), `taffy`, `kurbo`, and `usvg`—strictly inside its dedicated module (`css_engine.rs`, `layout.rs`, `vector.rs`, `svg_io.rs`). Upgrading or swapping a crate should never require touching `scene.rs` or Kotlin code.
+* **Reproducible Builds:**
+* Commit `Cargo.lock` and a `rust-toolchain.toml` pinning the exact Rust version and `aarch64-linux-android` target.
+* Centralize all Android dependencies (`compose-bom`, `graphics-core`, `input-motionprediction`, `sora-editor`, `jna`) in `gradle/libs.versions.toml`.
+
+
+* **Automated Binding Sync:** Treat `EngineBindings.kt` as a build artifact—regenerate it strictly via `scripts/build-android.sh` and verify it in CI/pre-commit so Kotlin and Rust never drift out of sync.
+
+---
+
+### 4. Pluggable OpenCode Target Stacks (`opencode_bridge.rs`)
+
+* **Target Adapter Trait:** Isolate framework-specific formatting behind a Rust trait (`TargetStackAdapter`) for `compose`, `qml`, `godot`, and `web`:
+* Maps semantic CSS tokens and resolved Taffy boxes into target-appropriate hints in `handoff_prompt.md`.
+* Adding a new target stack later requires only a new trait implementation—zero changes to the scene graph, Kotlin UI, or `BundleExporter.kt`.
+
+
+* **Transport Abstraction:** Keep `LocalBridgeClient.kt` behind a clean `BridgeTransport` interface (File/SAF, ADB-forwarded HTTP, LAN/Syncthing) so sync methods can be swapped without touching `StudioViewModel.kt`.
+
+---
+
+### 5. Multi-Platform & Renderer Readiness
+
+* **Renderer-Agnostic `DrawCommand`:** Because `engine/` is 100% headless Rust (`cdylib` + `rlib`) with zero `skia-safe` or Android dependencies, the exact same core can later target:
+* **Desktop (Windows/macOS/Linux):** Native `rlib` or UniFFI bindings.
+* **iPadOS:** UniFFI Swift bindings painting `DrawCommand` onto CoreGraphics/Metal.
+* **Web:** `wasm-bindgen` painting `DrawCommand` onto HTML5 Canvas 2D / WebGPU.
+
+
+* **Zero Platform Leaks:** Keep all file paths, bitmap decoding (`4096 px` underlay cap), and clipboard/intent logic strictly in `app/`.
+
+---
+
+### 6. Scaling & Performance Guardrails
+
+* **Granular Dirty Flags:** Track per-node bitflags (`STYLE | LAYOUT | GEOMETRY | SPATIAL`) so `render_frame()` only recomputes affected subtrees as document complexity grows.
+* **Geometry & Envelope Caching:** Cache flattened `kurbo::BezPath` width-spline contours per `NodeKey`, invalidating only when the spine or `WidthStop` list changes.
+* **Viewport Culling:** Use the existing `rstar` R-tree index to cull off-screen nodes before emitting `DrawCommand`s when working on large multi-artboard documents.

@@ -1,0 +1,126 @@
+Before diving into individual tool buttons, it helps to pause on **why** vector tools look so similar across **Affinity** and **Adobe Illustrator**—and yet *feel* very different in your hand.
+
+In raster paint apps, a drawing is a grid of colored dots; the computer only stores "pixel (40, 12) is blue." In a vector app like **LinoWorx**, a drawing is a list of **mathematical instructions** (called **cubic Bézier curves**, handled in your Rust engine by `kurbo`). Every shape is built from three ingredients:
+
+1. **Anchor points (nodes):** Exact coordinates where a line starts, turns, or ends.
+2. **Handles:** Invisible magnetic pullers sticking out of a node that control the angle and bend of the curve leaving that point.
+3. **Paths & strokes:** The outline connecting those nodes—either uniform thickness or varied along a **spine** using left/right offset distances (`WidthStop`).
+
+
+
+Both **Illustrator** and **Affinity** expose tools to manipulate those three ingredients, though they split the work differently:
+
+* **Illustrator** historically breaks jobs into many specialized tools (separate Pen, Add/Delete Anchor, Anchor Point, Curvature, Scissors, Knife, Eraser, Width, and Shape Builder tools). That gives deep precision at the cost of a busier toolbar.
+* **Affinity** folds related behaviors into fewer, mode-aware tools—for example, letting the **Pen Tool** and **Node Tool** absorb handle conversion, rounding, and smart smoothing without constantly switching buttons.
+
+For **LinoWorx** on a tablet with an S-Pen, Affinity’s **consolidated tool model** usually works far better on glass (fewer tiny buttons to hunt), while Illustrator’s **direct curve intuition** (like its Curvature Tool and asymmetric Width Tool behavior) fills in the exact gaps that make path editing effortless.
+
+---
+
+### 1. Core Vector Mode Tools (Day-1 Locked Scope: `V`, `A`, `P`, `W`, `Shape`)
+
+These five tools sit directly in **LinoWorx’s Vector Mode** toolbar and map cleanly onto `kurbo`, `rstar`, and `slotmap`.
+
+#### 1. Select Tool (`V`) — *Move, Transform & Arrange Whole Objects*
+
+* **Problem it solves:** When you want to reposition an entire icon or align two shapes, you shouldn't accidentally bend one corner out of shape.
+* **Affinity & Illustrator lineage:** Mirrors Illustrator's **Selection** tool and Affinity's object-level selection—treating every path or shape as a sealed container with a bounding box (move, scale, rotate, duplicate).
+* **How it works in LinoWorx:** Queries `rstar` for the whole `VectorPath` or `Shape` body (ignoring internal nodes and locked layers). Holding `Shift` on the thumb puck constrains axis/aspect ratio; holding `Alt` (or the latched S-Pen side button) duplicates on drag. Double-tapping a path switches straight into **Node (`A`)** so you never have to reach back to the toolbar.
+
+
+
+#### 2. Node Tool (`A`) — *Sculpt Anchors, Handles & Segments*
+
+* **Problem it solves:** Nobody draws a perfect logo curve on the first pass; you need surgical control *after* the path exists.
+* **Affinity & Illustrator lineage:** Combines Illustrator’s **Direct Selection**, **Anchor Point**, **Add/Delete Anchor**, and **Lasso** behaviors into one unified **Affinity-style Node Tool**:
+* Drag a **node** to move the corner; drag directly on a **curve segment** to bend it organically without touching handles first.
+* Switch nodes between three types: **Sharp** (hard corner, no curve pull), **Smooth** (handles stay aligned in one straight line so curves never kink), and **Smart** (automatically computes balanced curvature relative to neighboring nodes, a hallmark of Affinity’s Vector Studio).
+* Select **multiple nodes** at once to align or transform part of a silhouette without scaling the whole object.
+* **Bonus from Affinity:** Display subtle **G2 curve energy / curvature indicators** or corner-rounding dots directly inside the Node Tool so you can smooth wobbles or round sharp corners without switching tools.
+
+
+* **How it works in LinoWorx:** `rstar` uses screen-space hit slop (e.g., 24–28 dp divided by zoom) so crisp little anchors stay effortless to grab with the S-Pen. Double-tapping a node flips **Sharp ↔ Smooth**; holding `Alt` breaks handle symmetry to create a sharp cusp with curving sides.
+
+#### 3. Pen Tool (`P`) — *Precision Path Construction*
+
+* **Problem it solves:** Freehand sketching captures energy, yet UI icons and brand marks need the fewest possible anchor points with exact tangent symmetry.
+* **Affinity & Illustrator lineage:** Builds directly on Affinity's multi-mode **Pen Tool** (specifically **Smart Mode** and **Rubber Band Mode**, which previews the next curve segment *before* you commit your tap), plus Illustrator’s classic tap-for-corner / drag-for-curve mechanics.
+* **Sub-modes inside one compact pill:**
+* **Classic Bézier:** Tap for a sharp corner; tap-and-drag to pull symmetric tangent handles.
+* **Smart / Curvature Mode (borrowed from Affinity Smart Mode & Illustrator's Curvature Tool):** Tap points sequentially along a silhouette and let the engine automatically fit smooth curves—great on a tablet when dragging long handles feels cramped.
+* **Rubber Band Preview:** Uses your S-Pen’s hovering position (`ACTION_HOVER_MOVE`) inside `FrontBufferInkController.kt` to paint the live upcoming curve at 90 Hz with zero Rust stall before touchdown.
+
+
+* **Magnetic Closing:** Hovering back near the first node snaps into a closing ring; lifting turns the open spine into a closed `kurbo::BezPath`.
+
+
+
+#### 4. Width Spline Tool (`W`) — *Variable-Width Stroke Envelopes*
+
+* **Problem it solves:** A uniform 2 px computer stroke looks sterile and mechanical. Traditional illustrators vary line weight—thick in curves, tapering sharp at tips—to give icons and lettering life.
+* **Affinity & Illustrator lineage:** This is where LinoWorx takes the strongest ideas from **both** worlds and goes slightly further:
+* **From Affinity’s Stroke Width Tool (`L`):** Place and drag on-curve width points directly on the stroke with visual snapping (**Snap to Curve Nodes** and **Snap to Widths on Same Curve**), **Lock Line Weight** / **Lock Point Ordering** guards, and a 1-tap **Reset Profile** button. *Key distinction:* Affinity’s pressure points drive **symmetric** handles (both sides move identically like a pressure chart, except when unlinking start/end on a closed curve).
+* **From Illustrator’s Width Tool + LinoWorx’s `WidthStop` model:** Dragging symmetrically widens both sides together; holding `Alt` (or the latched S-Pen side button) unlocks **asymmetric flaring**, editing `left_width` and `right_width` independently along the spine’s unit normal.
+
+
+
+
+* **How it works in LinoWorx:** Each stop stores `(t, left_width, right_width)` on the spine `kurbo::BezPath`, where `t` runs `0.0..=1.0` along arc length and both widths clamp `>= 0.0`. Dragging previews live in the 90 Hz front buffer; lifting commits `set_width_stop()` in Rust, expanding the left/right offsets into a closed contour for crisp rendering and SVG export.
+
+
+
+#### 5. Smart Shape Tool — *Live Parametric Primitives*
+
+* **Problem it solves:** Drawing a clean hexagon, star, or arrow with the Pen Tool wastes time and introduces tiny symmetry errors—and resizing a flat rounded rectangle stretches its corners unevenly.
+* **Affinity & Illustrator lineage:** Both Affinity (primitives plus cogs, stars, arrows, pies, and 14 additional smart shapes) and Illustrator (**Live Shapes**: rectangle, rounded rectangle, ellipse, polygon, star, pie controls) keep shapes **parametric**—meaning corner radius, star point count, or inner radius stay live mathematical properties rather than frozen anchors.
+* **How it works in LinoWorx:** Stored as `NodeKind::Shape(ShapeKind)` in `slotmap`. Dragging live yellow/accent corner dots adjusts geometry cleanly; tapping **Convert to Curves** bakes it into an editable `VectorPath` when you're ready to push individual nodes with `A`.
+
+
+
+---
+
+### 2. Core Path Operations (Action Bar Inside Vector Mode)
+
+Because you often run these on *selected objects* rather than dragging across the canvas, they belong in a slim contextual action bar whenever 1+ paths are selected:
+
+* **Booleans & Live Compound Shapes:** Both apps offer **Union (Add)**, **Subtract**, **Intersect**, **Exclude (XOR)**, and **Divide**. LinoWorx’s locked v0.1.0 engine executes destructive booleans via `kurbo` (`boolean_op(node_a, node_b, op)`), returning `EngineError::EmptyBooleanResult` cleanly when an intersect misses. *Best cue to borrow from Affinity later:* wrap booleans as **non-destructive Compound Shapes** (keeping original inputs editable inside a parent node, with `Alt` designating a **Key Object** to subtract from).
+
+
+* **Offset / Contour (Illustrator Offset Path · Affinity Contour Tool):** Grows or shrinks a path parallel to its original edge by a distance (e.g., `+6 px` to make an icon sticker outline or tight halo). Notice why it belongs in Rust (`kurbo` path offsetting) rather than just thickening a stroke: you get clean editable fills and booleans.
+
+
+* **Expand Stroke (Flatten Width Spline):** Converts a live stroked path—including a custom variable-width spline—into a closed filled `VectorPath` so you can boolean-cut or merge it into a logo silhouette.
+
+---
+
+### 3. Next-Tier Vector Tools (Recommended Roadmap After v0.1.0 Core)
+
+Once the five core tools feel solid at 90 Hz, these are the highest-leverage vector tools from Affinity and Illustrator worth adding next—*in order of real tablet value*—all fitting inside LinoWorx's pure-vector, zero-raster-brush philosophy:
+
+| Tool | Source Inspiration | What It Does & Why It Shines on S-Pen | Engine Cost / Trade-Off |
+| --- | --- | --- | --- |
+| **Corner Tool** | Affinity Corner Tool / Illustrator Live Corners | Rounds or chamfers *individual* sharp corners on any open or closed path by dragging inward—huge time-saver for icons and UI badges. | **Low** — local corner-arc substitution inside `kurbo`. |
+| **Pencil Tool (w/ Sculpt)** | Affinity Pencil (Sculpt, stabilization, auto-close) & Illustrator Pencil | Freehand vector sketching that fits smooth cubics on lift. Affinity's **Sculpt mode** lets you redraw right over a crooked section to fix it intuitively instead of undoing the whole line. | **Low–Medium** — needs curve fitting (`kurbo` `fit_to_bezpath`-style logic) + stroke stabilization. |
+| **Simplify / Smooth** | Illustrator Smooth & Simplify sliders | Reduces noisy hand-drawn paths (say, 180 jittery points) down to 12 graceful curves while keeping the silhouette intact—essential companion to Pencil. | **Low** — pure math pass in Rust. |
+| **Scissors (`C`) & Knife** | Illustrator Scissors (`C`) & Knife / Affinity Knife Tool | **Scissors** splits a stroke cleanly at one clicked node/segment; **Knife** slices straight across shapes like a scalpel with the S-Pen. | **Medium** — clean curve-splitting / line-intersection math. |
+| **Shape Builder (`Shift+M`)** | Illustrator Shape Builder & Affinity Shape Builder | Drag your S-Pen across overlapping closed regions to weld them into one shape, or hold `Alt` to delete unwanted tails—far more intuitive than guessing boolean orders. | **High** — needs reliable planar graph subdivision over curved intersections before shipping (verify library support in M2). |
+| **Vector Flood Fill** | Affinity Vector Flood Fill Tool | Tap inside any closed overlapping gap formed by strokes to drop a brand-new filled vector shape—like a digital coloring book that stays infinitely sharp. | **High** — shares the exact same planar subdivision engine as Shape Builder (build once, unlock both!). |
+| **Vector Blob Brush & Erase** | Affinity (Apr–Jul 2026 update) & Illustrator Blob Brush / Eraser (`Shift+E`) | Paints **merged closed filled shapes** (not center-line strokes) with pressure support, and erases clean vector bites out of existing shapes. | **Medium–High** — depends on fast, robust polygon/curve union & subtraction on lift. |
+
+(Note: **Contour Tool** already overlaps LinoWorx's planned `kurbo` path offsetting, so exposing it as a live drag tool later requires minimal extra math.)
+
+---
+
+### 4. Vector Tools Intentionally *Left Out* of LinoWorx (For Focus)
+
+Borrowing **everything** from Affinity and Illustrator recreates desktop clutter and quietly breaks LinoWorx's locked boundaries. Keep these out of LinoWorx v0.1.0 (some belong strictly to future Worx Suite apps):
+
+* **Textured / Natural-Media Vector Path Brushes** (watercolor, pastel, ink bristles) — requires heavy textured/bitmap stamp compositing along paths, conflicting with LinoWorx's clean geometric UI & SVG interop goals.
+
+
+* **Live Blend Groups, Gradient Meshes, 3D Extrusions & Vector Warps** — powerful for poster illustration, yet poor fit for clean CSS/SVG round-tripping with OpenCode; keep them unscheduled or isolated in a future illustration module.
+* **Image Trace (Raster → Vector)** — heavy pixel-to-curve algorithms best kept out of the lean headless core unless a separate utility tool is ever needed.
+
+---
+
+If you want to inspect how Affinity structures on-canvas pressure/width editing before finalizing LinoWorx's `Width Spline (W)` gestures, this walkthrough on [Affinity Designer's Stroke Width Tool](https://www.youtube.com/watch?v=7Y3GMZEJdBU) shows the handle snapping and multi-stop workflow that inspired LinoWorx's interactive envelope model.

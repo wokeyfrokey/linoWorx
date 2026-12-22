@@ -1,0 +1,49 @@
+The library and toolchain setup for **Vector & UI Design Studio v0.2.0** is locked as follows:
+
+### Toolchain & Platform Targets
+
+* **Target ABI / Device:** `arm64-v8a` (Samsung Galaxy Tab S10 FE+, 13.1", 90Hz, S-Pen)
+* **Rust:** Stable toolchain + `aarch64-linux-android` target + `cargo-ndk` + `uniffi-bindgen` (via workspace `uniffi` CLI feature)
+* **Android SDK / NDK:** `compileSdk = 35`, `minSdk = 28`, NDK r27+ (`27.2.12479018` recommended)
+* **JDK:** OpenJDK 17
+
+
+
+### Rust Headless Core (`engine/Cargo.toml` — `studio_engine` v0.2.0)
+
+Crate types: `["cdylib", "rlib"]`, Edition `2021`.
+
+| Crate | Version | Role |
+| --- | --- | --- |
+| `uniffi` | `0.28` (`cli`, `build`) | Auto-generated Kotlin FFI bindings (`EngineBindings.kt`) |
+| `slotmap` | `1.0` | Flat arena scene graph (`SlotMap<NodeKey, Node>`) |
+| `taffy` | `0.7` | Flexbox & CSS Grid layout solving |
+| `lightningcss` | `1.0.0-alpha.63` | CSS-like sheet parsing, `--token` variables & cascade |
+| `kurbo` | `0.11` | Cubic Bézier primitives, booleans & variable-width spline envelopes |
+| `usvg` | `0.45` | Spec-compliant SVG import |
+| `rstar` | `0.12` | R-tree spatial index for hit-testing & snapping |
+| `serde` / `serde_json` | `1.0` (`derive`) | Scene snapshots (`schema_version: 1`), `manifest.json` & `diff.json` |
+| `thiserror` | `2.0` | Structured `EngineError` definitions |
+
+### Android / Kotlin Shell (`app/build.gradle.kts`)
+
+| Dependency | Version | Role |
+| --- | --- | --- |
+| `androidx.compose:compose-bom` | `2025.02.00` | `ui` & `material3` floating glassmorphic tablet shell |
+| `androidx.activity:activity-compose` | `1.10.0` | Edge-to-edge tablet activity host |
+| `androidx.graphics:graphics-core` | `1.0.2` | `CanvasFrontBufferedRenderer` for 90Hz S-Pen preview ink |
+| `androidx.input:input-motionprediction` | `1.0.0-beta04` | Low-latency stylus motion prediction |
+| `io.github.Rosemoe.sora-editor:editor` | `0.23.5` | Embedded live CSS-like coding sheet editor |
+| `io.github.Rosemoe.sora-editor:language-textmate` | `0.23.5` | CSS syntax highlighting & TextMate grammar support |
+| `net.java.dev.jna:jna` | `5.16.0@aar` | UniFFI Android runtime bridge |
+| `android.graphics.Canvas` | Built-in | Hardware-accelerated Skia rendering of `DrawCommand` list (0 MB NDK bloat) |
+
+### Locked Exclusions
+
+* No `skia-safe` in `engine/Cargo.toml`
+* No local LLM or multimodal inference runtimes on the tablet
+* No CMYK/ICC/PDF/EPS/raster-brush or CRDT/cloud-sync libraries
+
+
+
+Everything is locked in. Whenever you're ready to start generating the workspace files or scaffolding a specific module, let me know where you want to begin.

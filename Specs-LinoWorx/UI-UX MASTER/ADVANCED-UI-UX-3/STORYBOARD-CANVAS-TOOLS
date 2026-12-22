@@ -1,0 +1,165 @@
+When you only have one tiny icon to draw, a blank sheet of paper is plenty. The moment you start designing a real app—twelve screens, three error states, a dark-mode variant, and a folder of custom icons—working on a single sheet breaks down fast. You lose track of which version is current, screens overlap, and you can’t explain to **OpenCode** how screen one leads to screen two.
+
+**Canvas**, **Artboards**, **Sections**, and **Storyboarding** solve that clutter by organizing space into four nested layers—like a physical design studio.
+
+---
+
+### 1. The Core Mental Model (Why Four Layers Exist)
+
+Think of walking into a print-and-UI workshop:
+
+* **The Canvas (Pasteboard):** The enormous wooden tabletop stretching far past your screens. Nothing here is exported by default; it’s where you park rough sketches, half-finished icons, and alternate drafts.
+* **Pages:** Separate *rooms* (or clean drafting tables) inside the same project file—for instance, `01 Icons`, `02 Mobile Screens`, `03 Experiments`. Separating unrelated work keeps your screen calm and keeps spatial lookups fast.
+* **Artboards:** Individual trimmed sheets of paper taped onto the tabletop—each representing one real output (a `390×844` phone screen, a `1280×800` tablet screen, or a `24×24` icon frame). Everything you intend to export or solve with CSS layout sits inside an artboard.
+* **Sections & Storyboards:** Drawn chalk zones around related artboards (like *"Checkout Flow"* or *"Empty States"*), plus labeled arrows taped between sheets so a teammate—or OpenCode—can read the sequence at a glance.
+
+#### One Crucial Technical Concept: Three Coordinate Spaces
+
+Why does zooming smoothly feel effortless in good design apps? Because every object isn't rewritten every time you pinch the screen. The studio tracks three separate coordinate spaces:
+
+1. **Local Artboard Space:** Coordinates inside a sheet (e.g., a button sitting at `(16, 24)` inside `HomeScreen`). That stays cleanly stable for CSS and OpenCode diffs.
+2. **World Space (Canvas):** Where the sheet itself sits on the infinite tabletop (e.g., `HomeScreen` at `(1200, 400)`).
+3. **Screen Space (Glass):** Where your eyes actually see pixels on the **2880×1800** Galaxy Tab display, computed by multiplying World Space by a single **Camera Matrix** (pan, zoom, rotation).
+
+That separation is why 1-finger panning and 2-finger pinch-zooming only move a lens over the table instead of recalculating every button and curve.
+
+---
+
+### 2. Comparing the Four Containers (So Nothing Overlaps)
+
+Mixing up *Pages*, *Sections*, *Artboards*, and *Frames* is the #1 reason people nest objects weirdly and break exports. Keep their roles strictly distinct:
+
+| Container | Can Live Inside | Clips Overflowing Children? | Runs `taffy` Flex/Grid? | Exported as Deliverable? | OpenCode Role |
+| --- | --- | --- | --- | --- | --- |
+| **Page** | Root document | No (infinite desk) | No | No (container only) | Top-level namespace / route group |
+| **Section** | Page (or another Section) | No (visual chalk box) | No | Batch-export group | Flow group + `Ready for OpenCode` status |
+| **Artboard** | Page or Section | **Toggleable** (default **On**) | **Yes** (root of its own layout tree) | **Yes** (1 screen / asset / slice) | Screen spec, CSS scope & viewport size |
+| **Frame** | Artboard or Frame | Optional | **Yes** (inherits parent layout) | Only if sliced explicitly | UI component (`Row`, `Column`, `div`, `Box`) |
+
+*(Notice the performance superpower hidden in column 4: **each Artboard owns an independent `taffy` layout root**, never the whole infinite pasteboard. Adding 30 artboards onto a Page doesn't force your tablet to recalculate all 30 whenever you edit one card!)*
+
+---
+
+### 3. Canvas Tools (Built for a 13.1" Tablet Desk)
+
+A giant blank desk can be disorienting on a tablet—if you pinch out too far, your 12 screens shrink into tiny postage stamps. Six lightweight canvas tools keep navigation crisp:
+
+* **Adaptive Grid, Dot Grid & Pixel Grid:** Show subtle dots or hairlines scaled smoothly to your zoom level (so lines never turn into solid gray mud when zoomed out). When zoomed past ~400–800%, fade in a whisper-light **pixel grid** for razor-sharp icon alignment.
+* **Smart Rulers & Persistent Canvas Guides:** Tap-drag from the slim top/left ruler edges with your S-Pen to drop turquoise alignment guides across the tabletop or scoped strictly inside one artboard. Guides live in `rstar` as snap targets and **never** export into `.svg` or `spec.css`.
+* **Canvas Minimap / Overview Radar:** A tiny collapsible translucent corner thumbnail showing every artboard and your current viewport rectangle. On a 13.1" screen, tapping a corner of the minimap jumps across a massive 20-screen flow instantly—no dizzying pinch-pan-pinch loops.
+* **Named Camera Bookmarks (`Alt+1`–`9`):** Pin favorite zoomed crops (*"All Auth Screens"*, *"Icon Sheet"*, *"Footer Audit"*) as tiny jump chips inside the Page switcher bar.
+* **Infinite-Desk Precision Guard:** Even though a canvas feels infinite, 32-bit floating-point numbers (`f32`) gradually lose sub-pixel precision if you park artwork millions of pixels away from `(0, 0)`. Gently cap practical workspace bounds (e.g., `±100,000 px` around center) and keep artboard *interior* coordinates stored in local space so tiny button curves stay crisp regardless of where the artboard sits.
+* **Zoom-Aware Background Color:** Let users switch pasteboard luminance independently of the artboard fill (dark matte desk behind white UI screens, or light matte desk behind dark-mode artwork) to kill glare during late-night editing.
+
+---
+
+### 4. Artboard & Section Tools (Best of Illustrator, Affinity & Figma)
+
+Rather than inventing quirky artboard rules from scratch, LinoWorx combines the strongest verified improvements across all three desktop tools—adapted cleanly for S-Pen and touch:
+
+#### From Adobe Illustrator (Including v29.6–v30.0 Enhancements)
+
+* **`+` Quick-Spawn Edge Buttons:** Selecting an artboard reveals subtle circular **`+`** handles on all four edges (top, bottom, left, right). Tap one with the S-Pen to immediately spawn a matching-size (or duplicated) artboard cleanly aligned beside it—zero manual spacing math.
+* **On-Canvas Naming & Active Border:** Each artboard floats a crisp, tappable title pill above its top-left edge (`Home · 390×844`) that you can rename in place (plus **bulk rename** with numbering prefixes for multi-screen exports). The active artboard receives a crisp high-contrast outline so you never wonder which screen catches pasted items.
+* **Artboard Locking & Colors:** Support *Lock Selected*, *Lock All Except Selected*, and *Lock All* directly from the artboard header menu—preventing stray palm/pen shifts while arranging interior layouts—plus per-artboard background fills (`white`, `dark`, `transparent checkerboard`).
+* **Smart Artboard Actions:** **`Ctrl+D`** repeats the last artboard move/duplicate/spacing step automatically, and **Paste in Place / Front / Back** respects whichever artboard is currently active rather than dumping objects off-screen.
+
+#### From Affinity (Design Artboard Workflow)
+
+* **Flexible Creation Modes:** Create an artboard from **device presets** (Phone, Tab S10 FE+ `13.1"`, Desktop `1440`), from **Document dimensions**, from **Custom size**, from **Current Selection bounds**, or via **Convert Object ↔ Artboard**.
+* **Artboards as Movable, Alignable Objects:** Select three artboards and use the exact same Align / Distribute / Tidy spacing bar you use for UI cards.
+* **Safe Deletion Dialog:** Deleting an artboard asks clearly: **Keep Contents on Pasteboard** (removes the sheet, leaves artwork sitting safely in place) vs. **Delete Contents**.
+* **Independent Clipping & Drawing Scale (Future Hook):** Allow toggling **Clip to Bounds** per artboard (so rough overflow drafts stay visible when needed while remaining clipped on export), and reserve an optional per-artboard `display_scale` factor if you later mix `@1x` web layouts beside `@2x` icon sheets on the same page.
+
+#### From Figma (Canvas Sections & Handoff Status)
+
+* **Canvas Sections (`Shift+S`):** Draw a labeled tinted region around a group of related artboards (e.g., `Onboarding Flow`). Sections stay top-level (can nest other Sections, never ordinary UI Frames) and act as visual chapters on the desk.
+* **`Ready for OpenCode` Status Badge:** Borrow Figma’s *Ready for dev* section badge directly for your OpenCode workflow! Flagging a Section or Artboard as **Ready** highlights it in `Audit` / `Export` mode and tells OpenCode *"prioritize this batch."* If you later nudge a button inside a Ready section, its badge flips softly to **Changed** until reviewed or re-exported—instant visual tracking across sessions.
+
+*(Important Mode-Safety Rule: put the **Artboard Tool** (`Shift+O`) and Section drawing clearly inside **Layout (`2`)** and **Export (`5`)**, and lock artboard drag-handles inside **Vector (`1`)**, **Code (`3`)**, and **Audit (`4`)**. You should never accidentally slide an entire screen across the desk while curving an icon.)*
+
+---
+
+### 5. Storyboarding Tools (Static Flow Planning — Zero Animation Timelines)
+
+Let's be crystal clear about a critical boundary from your locked specification: **LinoWorx explicitly does NOT implement interactive prototyping or animation timelines**.
+
+So why talk about **storyboarding** at all? Because you don't need keyframes or a video player to tell a clear **sequence story**! Think of how Pixar artists, film directors, and senior UX architects plan scenes: they pin **still panels** on a corkboard in order, draw simple arrows between them, and write one-line captions underneath. That kind of **static UI & Visual Storyboarding** fits LinoWorx seamlessly, requires zero timeline engine, and makes **OpenCode** drastically smarter.
+
+Five practical storyboarding tools built purely on your existing stack:
+
+#### 1. Smart Flow Connectors (Node-to-Node Graph Arrows)
+
+* **The problem:** Drawing fake curved arrows with the Pen Tool breaks the instant you slide an artboard 200 px to the right—leaving floating dangling arrows everywhere.
+* **How it works:** In **Layout** or **Audit** mode, drag from a tiny connector dot on any Artboard/Frame edge to another Artboard. LinoWorx stores that strictly as a **semantic link** (`from_node_id`, `to_node_id`, `label`, `style`), *never* as ordinary vector art—routing clean orthogonal or rounded curves automatically whenever either artboard moves.
+* **Connector labels:** Attach short triggers or notes right along the line (`"Tap Checkout"`, `"Empty cart"`, `"Network error"`), with optional color coding (accent = happy path, amber = edge/warning, red = error branch).
+
+#### 2. Numbered Storyboard Strips & Full-Screen "Flip View"
+
+* **How it works:** Select a **Section** (or drag artboards into an ordered strip) to auto-number them **`01 → 02 → 03 → 04`**. Tapping **`Present Strip` (`F5`)** hides all pasteboard chrome and displays each board one-by-one full-screen on the 13.1" glass—swipe left/right with one finger or tap keyboard arrows to read through your flow like crisp storyboard slides.
+* **Why it respects non-goals:** Zero easing curves, zero simulated clicks, zero playback clock—just fast, focused static inspection of every screen in sequence!
+
+#### 3. Storyboard Caption Cards & Beat Fields
+
+* **The problem:** Tiny pinned redlines are great for fixing a `4 px` padding bug, *terrible* for explaining the purpose of a whole screen.
+* **How it works:** Toggle an optional **Caption Footer** tucked cleanly beneath each artboard (outside its clip & export bounds):
+* **Title / Route:** e.g., `CheckoutScreen` (`/checkout`)
+* **User Intent:** *"Confirm shipping & payment before irreversible charge."*
+* **Required States:** Checklist chips (`Loading · Empty · Error · Offline`)
+* **Notes / Script:** Concise S-Pen-typed or dictated narrative line.
+
+
+
+#### 4. Fast Thumbnail Storyboard Grids (Wireframe / Beat Sketching)
+
+* **How it works:** Tap **`+ Storyboard Strip`** to spawn a clean horizontal row (or `2×3` / `3×3` comic-style grid) of lightweight `16:9` or `9:16` frames pre-labeled `Beat 01…06`, with soft rule-of-thirds / safe-area margin guides overlaid. Great for quickly roughing out screen hierarchy, icon series, or brand sequences with simple shapes and `WidthStop` vector strokes *before* turning winners into full CSS/Flex artboards.
+
+#### 5. Exportable Flow Map for OpenCode (`flows[]` in `manifest.json`)
+
+* **The real payoff:** Normally, when you hand an AI coding agent five screenshots, it has no clue how the screens connect—it has to guess navigation routes and state conditions.
+* When you export a **Section** or **Storyboard** via LinoWorx's OpenCode Bridge, Rust automatically emits:
+* **Clean SVG/PNG boards** for each artboard (excluding pasteboard arrows and captions).
+* **A deterministic `flows` graph** inside `manifest.json` + `handoff_prompt.md` listing exact screen order, branch connectors, labels, and state checklists (`01_Login --["Forgot?"]--> 02_Reset`).
+* **A single flattened `storyboard_overview.png`** showing all connected panels on one sheet when you want to share the whole UX story in one glance.
+
+
+
+---
+
+### 6. How All of This Fits Inside Your Locked Architecture (Zero Bloat)
+
+Every piece above slots neatly into your existing `slotmap` + `rstar` + `DrawCommand` architecture:
+
+* **Scene Graph (`scene.rs`):** Root nodes in `slotmap` already allow `parent: None`. Simply classify top-level structural kinds cleanly: `Page` (collection of root keys), `Section`, `Artboard`, and `Frame`. Store `FlowConnector` links and `StoryboardCaption` metadata in dedicated `SecondaryMap` / edge vectors (`Vec<FlowEdge>`) kept out of the hot `render_frame()` loop until visible—so moving normal nodes stays blazingly fast.
+
+
+* **Spatial Culling (`rstar`):** On every camera pan/zoom, pass the visible world rect into `rstar`—off-screen artboards emit zero `DrawCommand`s and skip `RenderNode` updates on the Galaxy Tab S10 FE+ (and scale effortlessly across 30+ artboards on 120–144 Hz tablets).
+
+
+* **Clipping (`DrawCommand`):** Artboard clipping maps directly onto your existing `DrawCommand::PushClip` / `PopClip` commands.
+
+
+* **Undo Safety:** Deleting an artboard, moving a Section, or editing a `FlowConnector` all commit as normal inverse entries onto your bounded 200-entry `VecDeque` undo stack.
+
+
+
+---
+
+### 7. Subtle Edge Cases Worth Designing Rules For Early
+
+| Scenario | Expected Behavior | Fallback / Guard |
+| --- | --- | --- |
+| Object dragged **halfway across** two artboard edges | Assign ownership to the artboard containing the **center** of the dragged object (only on `ACTION_UP`), never jumping violently mid-drag | Holding `Alt` / leaving on pasteboard detaches cleanly to `Page` root |
+| Artboard deleted while `FlowConnector` arrows point to it | Auto-prune dangling edges inside the **same** undoable `HistoryEntry` | Prompt: *Keep children on pasteboard* vs. *Delete children* |
+| Resizing an **Artboard** vs. scaling its children | Default resizes the sheet bounds (triggering `taffy` Flex/Grid reflow inside!). Holding `Shift` scales unconstrained artwork proportionally only when selected | Prevents accidentally squishing crisp `16 px` UI text |
+| Pasting an object when **no artboard** is selected | Paste centered inside the current **visible camera viewport** so users never wonder *"where did my paste go?"* | If an artboard is active, preserve relative local offset (`Paste in Place`) |
+| Exporting a normal `.svg` while Storyboard arrows/captions exist | `export_svg()` excludes pasteboard guides, `FlowConnector` arrows, and Caption footers
+
+ | Only `storyboard_overview.png` and `manifest.json` include flow metadata |
+| Opening a 40-artboard `.worx` file on an 8 GB Tab S10 FE+ | Keep only visible + neighboring artboards cached in `RenderNode` display lists; cull distant boards via `rstar`
+
+ | On `onTrimMemory()`, drop off-screen caches lazily and rebuild on scroll |
+
+---
+
+With **Vector Tools**, **CSS & Figma Tools**, and now **Artboards, Canvas & Static Storyboarding** all mapped out cleanly, we now have the full creative surface of **LinoWorx** locked down—from individual Bézier handles all the way up to multi-screen app flows. Whenever you're ready, we can either fold these three creative specs into one unified **LinoWorx UI/UX Addendum `.md`** for your notebook, or dive straight into scaffolding the **M0/M1 starter code**.

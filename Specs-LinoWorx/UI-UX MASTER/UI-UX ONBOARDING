@@ -1,0 +1,162 @@
+### 1. The Why: Why Slideshow Onboarding Fails in Creative Editors
+
+When a new user opens a complex design app and hits a five-slide carousel explaining *"Powerful Bézier math!"* or *"Seamless CSS tokens!"*, almost everyone hammers **Skip**—and then stares blankly at a toolbar wondering what to touch first. People generally decide within the first few days whether a creative tool earns a spot in their workflow, and industry onboarding guidance strongly favors getting users to their **first real win ("aha" moment) in under a minute**, letting them skip at any step, and teaching advanced features only when they actually reach for them.
+
+Notice how *this* studio faces three very specific first-minute hurdles that a desktop tool doesn't:
+
+1. **Unfamiliar hardware physics:** Two-handed S-Pen + thumb modifiers (`ModifierPuck`) and finger-vs-stylus separation aren't instinctive until your hands actually feel them once.
+2. **A hybrid mental model:** Someone coming from **Figma** thinks in Auto Layout boxes; someone from **Illustrator** thinks in anchor points and appearance stacks; a developer thinks in CSS files.
+3. **The OpenCode bridge:** Without knowing where `spec.css` / `.opencode/ui_bridge/` goes (or that it's optional), a brand-new user can feel blocked before drawing a single line.
+
+So instead of building a passive manual, **industry-grade editing onboarding** works like learning to ride a bike with someone steadying the saddle for 60 seconds: calibrate the seat height silently, put a real sample piece of artwork under their nib, celebrate 4–5 tiny real actions, and then get out of the way.
+
+---
+
+### 2. The 4-Stage Onboarding Flow (~45–60 Seconds First Run)
+
+Rather than a long wizard, split onboarding into four lightweight stages that move smoothly from setup to real editing.
+
+#### Stage 1: Single-Sheet Quick Setup (10–15 sec, Fully Skippable)
+
+One clean modal sheet over the softly dimmed canvas—not five separate pages. Every field has a sensible default so tapping **"Start Designing"** (or **"Skip Setup"**) works instantly.
+
+* **Prior Tool Preset ("What feels most familiar?"):** Choosing one sets your default opening mode, subtle terminology aliases, and DeX shortcut map—without changing the underlying Rust engine:
+* **Figma / UI Layout** → Opens in `Layout` mode; highlights frames, gaps, and `:root` tokens.
+* **Illustrator / Vector** → Opens in `Vector` mode; highlights Pen (`P`), Node (`A`), and `Width Spline (W)`.
+* **Affinity / Hybrid** → Opens in `Layout` with quick-switcher focus on `Vector` and `Export`.
+* **Code / OpenCode First** → Opens with `CssSheetEditor.kt` docked bottom-half alongside the canvas.
+
+
+* **Writing Hand & S-Pen Calibration (One Tiny Pad):**
+* **Right-Handed / Left-Handed** toggle immediately mirrors `FloatingToolbar` and `ModifierPuck` so your resting wrist never obscures tools.
+* **3-Stroke Pressure Sampler:** A small live strip where you draw a light line, medium line, and firm press. Because Android drivers can report `AXIS_PRESSURE` values slightly outside `0.0..=1.0` depending on screen calibration, mapping your personal light-to-firm range into a clamped soft/linear/firm curve makes variable-width sketching feel customized on Day 1.
+* **One-Line Samsung Note:** A quiet collapsible tip reminding users that One UI intercepts the S-Pen side button during *hover* for Air Command unless disabled in Android Settings—while holding it *while touching glass* works straight inside the studio.
+
+
+* **Target Stack & Bridge Folder (Optional):** One pill selector for OpenCode output (`compose`, `qml`, `godot`, `web`) plus a **"Link Bridge Folder"** button (Android Storage Access Framework picker for `Documents/VectorUIStudio/`) paired with a clear default: **"Offline only (link later)"**.
+
+#### Stage 2: The Live Interactive Playground (`onboarding_playground.vui`, ~30–45 sec)
+
+Why do Figma, Procreate, and modern code editors drop beginners into a **real editable starter file** instead of an animated demo? Because watching a video teaches your eyes, whereas executing a real tool command teaches your hands—and immediately proves the 90Hz canvas isn't a toy.
+
+Bundle one lightweight, pre-built `.vui` file containing a single polished mobile card, a small vector icon path, a tiny `:root` CSS sheet, and a cropped reference screenshot layer. Float a compact, translucent **5-Step Checklist Chip** in the top corner. Crucially, each step checks off **automatically** when Kotlin hears the *real* engine mutation—never from pressing a fake "Next" button:
+
+| Step | What the User Actually Does on Glass | Real Event That Auto-Checks It | Concept Internalized |
+| --- | --- | --- | --- |
+| **1. Navigate & Undo** | Pinch-zoom the sample card, then tap with 2 fingers | Camera scale delta + `undo()` triggered | Finger = camera, S-Pen = ink, 2-tap = Undo |
+| **2. Flex the Width Spline** | Hover over the sample icon with `W`, drag to widen one spot | `set_width_stop()` committed (`kurbo` envelope update) | Low-latency hover ring + editable spline stops |
+| **3. Snap Layout Padding** | Switch to `Layout`, drag card padding handle onto `--space-lg` | `taffy` padding change snapped to a CSS token | Visual edits stay tied to semantic design tokens |
+| **4. Edit Live CSS** | Tap the `--accent` swatch scrubber inside `CssSheetEditor` | `apply_css_sheet()` returns 0 errors | Code ↔ Canvas stays synchronized in 120 ms |
+| **5. Redline for OpenCode** | Switch to `Audit`, drop 1 pin on the sample card | `add_annotation()` emits pin `#1` | Screenshot redlining → `handoff_prompt.md` |
+
+Finish with a crisp non-blocking pill: **`You're ready · [Create Blank File] [Keep Playing]`**.
+
+#### Stage 3: Progressive Contextual Coach Marks (Just-in-Time)
+
+Front-loading 20 tips guarantees users remember zero of them. Progressive disclosure waits until the *exact moment* a user first touches a feature, then shows **one tiny 1-line callout bubble** anchored beside it—with a single **`Got it`** tap and a global **`Disable tips`** switch in Settings.
+
+| First-Time Trigger | Contextual 1-Line Hint Shown Once | `DataStore` Key |
+| --- | --- | --- |
+| First `ACTION_HOVER_MOVE` in `Width Spline (W)` | *"Hold `Alt` on the thumb puck to flare just one side of the stroke."* | `tip_width_alt` |
+| First double-tap on a nested frame | *"Isolation Mode active — tap outside or press `Esc` to exit."* | `tip_isolation` |
+| First syntax error from `lightningcss` | *"Syntax error paused updates — your last valid canvas is still safe."* | `tip_css_safe_fail` |
+| First screenshot import onto underlay | *"Switch to `Redline (R)` to circle artifacts and generate numbered pins."* | `tip_redline_mode` |
+| First connected physical keyboard (DeX) | *"DeX keyboard detected — touch tips switched to shortcuts (`Ctrl+Z`, `V/A/P/W`)."* | `tip_dex_keys` |
+| First OpenCode MCP write banner | *"OpenCode edited your sheet as one Undo step — tap `Inspect Diff` or `Undo`."* | `tip_mcp_batch` |
+
+#### Stage 4: Home Gallery & Smart Empty States
+
+Once onboarding is finished (or skipped), cold launches land cleanly on either your **auto-restored Live Document** (if one was open or recovered from a crash) or a calm **Home Gallery** with 1-tap starter tiles—so you never stare at a confusing blank white rectangle:
+
+* **New UI Canvas** (phone / tablet / web frame preset)
+* **New Vector Icon Artboard** (square `kurbo` grid canvas)
+* **Audit a Screenshot** (opens picker directly into locked underlay + `Redline` mode)
+* **Import OpenCode Bundle** (opens `scene.json` + `spec.css` picker)
+* **Open Playground (`Replay Tour`)** (re-launches `onboarding_playground.vui` anytime with zero damage to personal files)
+
+---
+
+### 3. Clean Architecture & Data Contract (Zero Rust Bloat)
+
+Think of separation of concerns like a driving instructor sitting in the passenger seat: the instructor shouldn't be welded into the car's engine block. All onboarding state, presets, tip flags, and checklist progress belong strictly in the **Kotlin / Compose shell (`app/`)**—keeping `engine/` (`libstudio_engine.so`) 100% focused on scene graph, layout, CSS, vector math, SVG, and OpenCode bundles.
+
+#### Directory Additions (`app/src/main/`)
+
+```text
+app/src/main/
+├── assets/
+│   └── onboarding_playground.vui        # Bundled interactive starter project (copied to working dir on open)
+└── java/com/studio/designer/
+    └── onboarding/
+        ├── OnboardingState.kt           # Immutable state DTO (preset, handedness, pressure, completed flags)
+        ├── OnboardingRepository.kt      # Jetpack DataStore<Preferences> persistence (survives APK updates)
+        ├── FirstRunSetupSheet.kt        # Stage 1 single-sheet setup + skip control
+        ├── SpenCalibrationPad.kt        # Live 3-stroke AXIS_PRESSURE clamp & curve preview
+        ├── PlaygroundQuestHud.kt        # Stage 2 corner checklist wired to StudioViewModel event stream
+        └── ContextualTipHost.kt         # Stage 3 non-modal spotlight / 1-line tooltip anchor host
+
+```
+
+#### Core State Schema (`OnboardingState.kt`)
+
+Keeping this persisted inside **Jetpack `DataStore<Preferences>`** ensures your choices survive process deaths, USB `inject-tab.sh` reinstalls, and GitHub `dev-latest` OTA updates without touching `.opencode/ui_bridge/`:
+
+```kotlin
+enum class MentalModelPreset { FIGMA_LAYOUT, ILLUSTRATOR_VECTOR, AFFINITY_HYBRID, CODE_FIRST }
+enum class Handedness { RIGHT, LEFT }
+enum class PressureCurve { SOFT, LINEAR, FIRM, CUSTOM }
+
+enum class PlaygroundQuest {
+    ZOOM_AND_UNDO,
+    WIDTH_SPLINE_EDIT,
+    LAYOUT_TOKEN_SNAP,
+    CSS_TOKEN_EDIT,
+    REDLINE_PIN
+}
+
+data class OnboardingState(
+    val onboardingVersion: Int = 1,          // Separate from Rust schema_version!
+    val firstRunCompleted: Boolean = false,
+    val preset: MentalModelPreset = MentalModelPreset.FIGMA_LAYOUT,
+    val handedness: Handedness = Handedness.RIGHT,
+    val pressureMin: Float = 0.05f,          // Sampled dead-zone floor
+    val pressureMax: Float = 0.95f,          // Clamped ceiling (handles OS values > 1.0)
+    val pressureCurve: PressureCurve = PressureCurve.LINEAR,
+    val defaultTargetStack: String = "compose",
+    val completedQuests: Set<PlaygroundQuest> = emptySet(),
+    val seenTips: Set<String> = emptySet(),
+    val tipsEnabled: Boolean = true,
+    val fingerDrawFallback: Boolean = false
+)
+
+```
+
+**Why `onboardingVersion` is separate from Rust's `schema_version`:**
+If you add a brand-new feature in v0.5 (say, MCP live syncing or a new gradient tool), you bump `onboardingVersion` to `2` and show a single lightweight **"What's New"** card—without forcing users to redo Stage 1 setup or rewriting a single line of `scene.rs` migrations.
+
+#### How Stage 2 Connects Without Tight Coupling
+
+Expose a small `SharedFlow<StudioEvent>` from `StudioViewModel.kt` (emitting existing actions like `WidthStopCommitted`, `CssAppliedValid`, `UndoExecuted`, `LayoutTokenSnapped`, `AnnotationAdded`). When the active document is `onboarding_playground.vui`, `PlaygroundQuestHud.kt` collects that stream and ticks off checkboxes in real time. The instant the user opens any real document, the HUD unsubscribes—zero runtime overhead during normal design work.
+
+---
+
+### 4. Industry Guardrails & Verification Checklist
+
+* **Zero Dark Patterns & Zero Network Walls:** No account login, no analytics prompt, no un-skippable video, and no locking users out if they haven't linked `.opencode/ui_bridge/` yet.
+* **Safe Replay:** Opening the interactive playground **always copies** `assets/onboarding_playground.vui` to a scratch file (`cacheDir/playground_session.vui`) so experimenting never pollutes the user's `Documents/VectorUIStudio/` folder or triggers spurious autosave checkpoints.
+* **Adaptive DeX Awareness:** Monitor `Configuration.keyboard` (and hardware keyboard attachment events). When docked to a physical keyboard in Samsung DeX, automatically replace touch gesture strings in `ContextualTipHost` (`2-finger tap`) with concise key labels (`Ctrl+Z`).
+* **Accessibility:** Every onboarding control and `ModifierPuck` button exposes Compose `semantics` content descriptions and respects system font scaling up to 200% inside `FirstRunSetupSheet.kt` (with vertical scrolling fallback if the window is resized in split-screen).
+
+#### Smoke-Test Checklist
+
+* [ ] Cold-installing the APK lands on `FirstRunSetupSheet.kt`; tapping **Skip** goes straight to the Home Gallery with zero crashes or repeated prompts on relaunch.
+* [ ] Switching **Right → Left-Handed** immediately mirrors `FloatingToolbar.kt` and `ModifierPuck.kt` and persists after force-stopping the app.
+* [ ] Launching `onboarding_playground.vui` copies it into scratch storage; completing any of the 5 quests auto-checks it solely from real `StudioViewModel` / Rust events.
+* [ ] Running an invalid CSS edit inside `sora-editor` triggers `tip_css_safe_fail` **once**, leaves the previous valid canvas visible, and stays dismissed after tapping `Got it`.
+
+
+* [ ] Reinstalling via `adb install -r` or GitHub `dev-latest` preserves `DataStore` preferences (`firstRunCompleted = true`, `seenTips`, and custom `pressureMin/Max`).
+
+---
+
+With **Architecture, Library Setup, Future-Proofing, Plug-and-Play ADB/GitHub Updating, UI/CSS/Saving/MCP, S-Pen UX, and Industry Onboarding** now all locked in—would you like me to **consolidate the entire v0.2.0 → v0.3.0 Master Specification into one clean Markdown file**, or jump straight into writing the starter **Rust `engine/` core files (`Cargo.toml`, `uniffi_types.rs`, `scene.rs`)**?

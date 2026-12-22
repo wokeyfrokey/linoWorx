@@ -1,0 +1,175 @@
+Most tablet design apps feel clunky for one simple reason: they take a **mouse-and-keyboard interface** and shrink its buttons until you are poking tiny dots with a stick. A mouse moves a 1-pixel arrow without your hand ever hiding the screen; a stylus sits inside your hand, casting a physical shadow over the exact corner you are trying to align.
+
+Designing truly great UX for your **Samsung Galaxy Tab S10 FE+** starts by respecting both the physics of the **real S Pen in its box** and how your two hands naturally split the work on a 13.1-inch slab of glass.
+
+---
+
+### 1. Start With the Real Hardware (Why We Design Around It)
+
+Before assigning gestures, it helps to know exactly what your **Galaxy Tab S10 FE+** S Pen can—and cannot—report to Android:
+
+* **Display & ergonomics:** 13.1-inch (1800 × 2880, 16:10) Super PLS LCD at up to 90Hz, roughly 664 g (Wi-Fi) — wide enough for two-handed posture on a desk or stand, though heavy enough that you’ll often rest your non-drawing palm on the glass.
+* **No Bluetooth / No Air Actions:** Samsung officially excludes Bluetooth Air Actions on the Tab S10 FE+ S Pen (model EJ-PX510). It is non-rechargeable, so **do not** spend engineering time on mid-air flicks or waving gestures.
+* **What it *does* give us richly:** 4,096 pressure levels (`AXIS_PRESSURE`), tilt recognition (`AXIS_TILT` in radians, 0 = upright), a 0.7 mm tip, hover detection above the glass (`ACTION_HOVER_ENTER` / `MOVE` / `EXIT` + `AXIS_DISTANCE`), and **one physical side button** (`BUTTON_STYLUS_PRIMARY`).
+
+**The hidden Samsung quirk to design around:**
+When you press the S Pen side button **while hovering** above the screen, Samsung’s One UI typically intercepts it to pop open **Air Command** (unless you manually toggle off *Open Air command with Pen button* in *Settings → Advanced features → S Pen → Air command*). However, when you press and hold the side button **while the tip is touching glass**, Air Command does not pop up, and Android delivers `BUTTON_STYLUS_PRIMARY` straight to your app. Because that button flag can briefly flicker in the hover events right before touchdown, your input router should **latch** the button state on `ACTION_DOWN` so a single drag never accidentally flips tools mid-stroke.
+
+---
+
+### 2. The Two-Handed Ergonomic Model (Dominant Pen + Non-Dominant Thumb)
+
+Think of driving a car: your right hand steers, and your left foot works the pedals. When desktop designers use Illustrator or Figma, they rarely click toolbar icons—their pen/mouse stays on the canvas while their other hand holds **`Shift`**, **`Alt`**, or **`Space`** like pedals.
+
+Take away the keyboard on a tablet, and people suddenly feel crippled—not because they miss letters, but because they miss **modifiers**. That is why separating your hands into three clear roles unlocks effortless tablet editing:
+
+| Input Source | Primary Role | Action | Result |
+| --- | --- | --- | --- |
+| **S-Pen (Tip)** | **Precision creation & editing** | Hover (`ACTION_HOVER_MOVE`) | Live preview ring, nearest curve snap point `t`, corner-radius highlight, cursor hint |
+| **S-Pen (Tip)** | **Selection & shaping** | Tap / Drag | Select node, move frame, place Bézier anchor, drag handle, pull layout padding |
+| **S-Pen (Tip)** | **Context entry** | Double-tap frame / group | Enter **Isolation Mode** (dim outside, restrict hit-testing to children) |
+| **S-Pen + Side Button** | **Quick secondary tool** | Touch + hold `BUTTON_STYLUS_PRIMARY` | Mode-aware toggle: temporary **Eraser/Delete**, **Break Handle Symmetry**, or **Asymmetric Width Pull** |
+| **1 Finger** | **Direct camera travel** | Drag | Smooth **Pan** (never moves or edits vector artwork!) |
+| **2 Fingers** | **Camera & instant fix** | Pinch / Spread / Twist | **Zoom & Rotate** (with soft snap detents at `0°`, `90°`, `100%`) |
+| **2 Fingers** | **Fast undo** | Quick tap | **Undo** last `HistoryEntry` (plus brief fading toast showing what undid) |
+| **3 Fingers** | **Fast redo** | Quick tap | **Redo** |
+| **3 Fingers** | **Quick clipboard** | Swipe down | Floating radial/pill menu: *Copy, Paste, Duplicate, Group, Cut, Delete* |
+| **4 Fingers** | **Zen Canvas** | Quick tap | Hide/show all floating drawers & toolbars for unobstructed inspection |
+
+*(Note: Keep a quick toggle in Settings for **"Finger Draw Fallback"** only if someone ever forgets their S Pen—default off so resting hands never smudge a layout.)*
+
+#### The Missing Secret Weapon: Floating **Modifier Puck** (Affinity / Procreate Cue)
+
+Place a small, semi-transparent thumb-edge cluster opposite your writing hand (mirrors automatically if you switch to Left-Handed mode):
+
+```text
+     [ Shift ]  ← Lock 45°/90° angle, square ratio, horizontal/vertical slide
+     [  Alt  ]  ← Duplicate while dragging, break Bézier tangent, asymmetric WidthStop
+     [  No-Snap ] ← Temporarily suspend rstar magnetic guides for micro-nudging
+
+```
+
+Here is why this single puck transforms tablet usability: when you are dragging a Bézier handle with your S Pen in one hand, your opposite thumb casually presses **`Alt`** on glass—the two handles snap apart into a sharp corner cusp immediately, with zero menus opened and zero keyboards plugged in. Even better: give it **press-and-hold** (momentary, like a real keyboard key) *or* **double-tap to lock** (for one-handed tablet use while holding it upright).
+
+---
+
+### 3. Defeating the "Occlusion & Tiny Target" Problem
+
+Even with a crisp 0.7 mm S Pen nib, **your hand hides the area directly underneath and behind the tip**, and desktop-sized 4 px anchor squares are frustrating to tap—especially when you zoom out to inspect a full mobile screen layout.
+
+Four small, high-leverage UI rules make vector and UI editing feel magnetic instead of finicky:
+
+1. **Tiny Visually, Huge to Grab (Screen-Space Hit Slop)**
+Draw Bézier anchor squares and layout handles crisp and delicate (~8–10 dp visual size), **never** fat and cartoonish. Inside `engine/src/spatial.rs` (`rstar`), expand every handle's invisible hit radius to roughly **24–28 dp in screen coordinates** (calculated as `hit_radius_dp / current_zoom`). Whether zoomed to 25% or 800%, grabbing an anchor feels effortless on the first tap.
+2. **Smart Cursor-Offset Loupe (Anti-Occlusion)**
+Whenever your S Pen drags an anchor point, corner radius handle, or variable-width stop, float a crisp circular **magnifier/offset reticle** slightly above and away from your writing hand (~48 dp offset, opposite side of your palm). Show the exact crosshairs plus a tiny live coordinate/dimension pill (`r: 12px`, `gap: 16px`, `θ: 45°`). Your eyes watch the unobstructed reticle instead of craning around your knuckles.
+3. **Token-Aware Magnetic Detents (For UI Layout)**
+When dragging a Figma-style padding handle, gap bar, or frame edge with the S Pen, don't stop smoothly at ugly decimals like `15.37px`. Snap gently to your active `:root` CSS design tokens (`--space-xs: 4`, `--space-sm: 8`, `--space-md: 16`, `--space-lg: 24`) and neighboring edges from `rstar`. Holding **`No-Snap`** on the Modifier Puck immediately disables snapping for organic vector art.
+4. **Hover-First Affordances (Zero FFI Lag)**
+Hovering above paper tells your brain *where* the mark will land before you commit. Leverage `ACTION_HOVER_MOVE` inside `FrontBufferInkController.kt` to paint whisper-light preview cues directly in the front buffer (no Rust recomputation per hover frame):
+
+
+* **Select (`V`)**: Subtle bounding highlight + exact distance rulers if hovering near a selected frame.
+* **Node (`A`)**: Highlights nearest anchor square or curve segment midpoint you’d bend.
+* **Width Spline (`W`)**: Snaps a glowing ring straight onto the nearest spine parameter `t`.
+
+
+* **Redline (`R`)**: Displays a crisp subtle crosshair with subtle live pixel-coordinate readout.
+
+
+
+---
+
+### 4. How Each Core Editing Tool Should *Feel* Under the S Pen
+
+#### Pen (`P`) & Node (`A`) — Vector Curves Without Tears
+
+* **Tap:** Drops a sharp corner anchor point.
+* **Tap + drag:** Pulls symmetric smooth Bézier handles out live in the front buffer.
+* **Close path effortlessly:** Hovering back near the starting anchor enlarges it into a magnetic ring with a tiny circle icon—lift and it closes cleanly inside `kurbo`.
+* **Tap on an existing anchor (`A`):** Double-tapping toggles smoothly between **Sharp Corner** and **Smooth Curve** (no hunting in a bottom toolbar!).
+* **Rubber-band preview:** Always render the faint live preview curve from the last anchor to your **hovering** S Pen tip so you know the exact arc *before* touching glass.
+* **Pen-to-shape polish:** Add a tiny optional *"Smart Smooth"* action pill (appears only right after closing a rough freehand path) if you sketch a quick loop with `P`/pencil and want it cleaned into fewer smooth `kurbo` cubics.
+
+#### Variable-Width Spline (`W`) — Tactile Calligraphy on Glass
+
+* **Hover (`ACTION_HOVER_MOVE`):** Magnetic ring slides smoothly along the spine `kurbo::BezPath` highlighting parameter `t`.
+
+
+* **Touch + drag perpendicular to spine:** Symmetrically expands/pinches both `left_width` and `right_width` live in the front buffer — **plus subtle sensitivity scaling** so small hand movements give fine precision.
+
+
+* **Hold `Alt` (Modifier Puck) or Side Button:** Unlocks **one-sided** flaring (`left_width` independent of `right_width`) for asymmetrical brush flares and comic/icon strokes.
+
+
+* **Double-tap an existing `WidthStop` dot:** Resets or deletes that stop cleanly.
+
+#### Layout (`F` & `V`) — Direct-On-Canvas Flexbox / Grid
+
+* **Corner radius dots:** Drag any inner corner circle inward/outward to round uniformly; hold **`Alt`** to adjust that single corner alone.
+* **Padding & gap stripes:** Selecting a Flex/Grid frame reveals soft translucent spacing bands inside the box; drag directly with the S Pen to resize `padding` or `gap` with live token-snap readouts (`var(--space-md)`).
+* **Visual Reparenting:** Dragging a layer onto a parent frame lights up the exact insertion line (horizontal or vertical blue bar depending on `taffy` flex direction) so you see where it will slot before lifting the pen.
+
+#### Quick S-Pen Pressure & Tilt Usage (Meaningful, Not Gimmicky)
+
+Because your studio is a **vector & UI tool** rather than a watercolor raster painter, don't force pressure onto uniform UI strokes. Instead, give **pressure** two optional, genuinely helpful vector jobs:
+
+1. **Freehand Variable-Width Sketching (in `Vector` mode):** Map `AXIS_PRESSURE` (clamped safely to `0.0..=1.0`, since Android drivers occasionally exceed `1.0`) directly into sampled `WidthStop` nodes on lift—creating crisp, editable ink lines that stay pure `kurbo` Bézier envelopes!
+2. **Fine Nudge / Callout Thickness (in `Audit / Redline` mode):** Let pressure subtly weight your S-Pen redline loops so circling urgent nested-border bugs feels completely natural, just like grading a print proof with a red marker.
+
+---
+
+### 5. Bulletproof Palm Rejection & Edge-Trap Safety
+
+Nothing breaks flow faster than resting your wrist on the tablet to draw a curve and accidentally zooming the canvas to 400% or triggering Android's system Back swipe.
+
+#### Three-Layer Palm Rejection Funnel (`InputGestureRouter.kt`)
+
+Android often delivers an accidental palm touch to your app *milliseconds before* the OS realizes it's a palm. Protect against it in three progressive layers:
+
+1. **Layer 1 — Proximity Hover Lock (Zero Lag):** Whenever an S Pen `ACTION_HOVER_ENTER` or `ACTION_HOVER_MOVE` fires, set `stylusInProximity = true`. While active (plus a ~300 ms grace window after `ACTION_HOVER_EXIT` or `ACTION_UP`), ignore incoming `TOOL_TYPE_FINGER` touches unless they look cleanly like deliberate navigation (or drop any in-progress finger pan the moment the pen descends).
+
+
+2. **Layer 2 — Android OS `ACTION_CANCEL` & `FLAG_CANCELED`:** Listen to raw `MotionEvent` inside `InputGestureRouter.kt`:
+* On all API levels (`minSdk = 28`), `ACTION_CANCEL` aborts the current single-pointer gesture and calls `frontBufferRenderer.cancel()` to wipe stray marks instantly.
+
+
+* On Android 13+ (API 33+), check `ACTION_POINTER_UP` with `(event.flags and MotionEvent.FLAG_CANCELED) == MotionEvent.FLAG_CANCELED` so multi-touch palm brushes during a legitimate finger pinch don't wreck your zoom state.
+
+
+3. **Layer 3 — Viewport Snap-Back Forgiveness:** Record the camera pan/zoom snapshot on every finger `ACTION_DOWN`. If a stylus `ACTION_DOWN` arrives within ~100 ms of a finger gesture starting, automatically discard that accidental micro-pan and restore the camera—your canvas feels rock solid.
+
+#### Defending Against Samsung One UI Edge Gestures
+
+Android's swipe-from-edge Back gesture and taskbar sit right where tablet thumbs and resting wrists drift:
+
+* Call `ViewCompat.setSystemGestureExclusionRects()` strategically only along the slim active handle zone of `FloatingToolbar.kt` and the Modifier Puck (Android caps horizontal exclusion bands per edge, so focus them right where users actually tap/drag—never across the whole height).
+* Add a safe **16–24 dp inset buffer** between canvas edge widgets and the bottom edge so pulling up a bottom CSS drawer doesn't accidentally switch apps or summon the Samsung Taskbar.
+
+---
+
+### 6. Keeping the 90Hz Feel Locked In (Code & Version Notes)
+
+Latency isn't just about frame rate—it's about keeping the ink glued to the nib so your brain perceives it as a physical pen:
+
+* **Bypass VSYNC batching:** Call `view.requestUnbufferedDispatch(motionEvent)` on `ACTION_DOWN` for `TOOL_TYPE_STYLUS` so input arrives immediately instead of waiting for the next frame tick.
+* **Zero heap allocations in `onTouch` / `onHover`:** Motion events stream dozens to hundreds of times per second. Reuse pre-allocated `FloatArray` buffers, `Matrix`, and `Paint` objects in `InputGestureRouter.kt` and `FrontBufferInkController.kt`—avoid creating new data objects or lambdas per move event, or GC pauses will cause tiny visible stutters.
+* **Keep Rust off the hover thread:** Hover snapping and preview curves read a tiny **cached lightweight geometry snapshot** (or run fast nearest-point math in Kotlin on just the *currently selected* path's flattened segments), reserving UniFFI calls into `libstudio_engine.so` (`set_width_stop`, `boolean_op`, `render_frame`) strictly for commit events on `ACTION_UP`.
+
+
+* **Fresh library note (for when you unpin v0.1.0):** Your locked spec currently pins `androidx.graphics:graphics-core:1.0.2` and `androidx.input:input-motionprediction:1.0.0-beta04`. As of late 2026, stable **`graphics-core:1.0.4`** (with `1.1.0-beta01` in beta) and stable **`input-motionprediction:1.0.1`** are out—worth upgrading in `gradle/libs.versions.toml` during your next maintenance pass so you pick up improved motion prediction accuracy and bug fixes without touching any Kotlin API surface.
+
+
+
+---
+
+### 7. Small Clean Additions to Your Locked Layout
+
+All of this UX slots cleanly into `app/` with **zero breaking changes** to your Rust UniFFI boundary:
+
+* `canvas/InputGestureRouter.kt` — Upgrades to handle the 3-layer palm funnel, `BUTTON_STYLUS_PRIMARY` contact latching, `requestUnbufferedDispatch`, gesture forgiveness, and `ModifierPuck` state.
+* `canvas/OverlayReticleRenderer.kt` — Draws the anti-occlusion offset loupe, magnetic snap rulers, token gap pills, and hover rubber-band curve inside `FrontBufferInkController.kt` (zero Rust stall).
+* `ui/ModifierPuck.kt` — Left/right mirrorable thumb-side floating modifier cluster (`Shift`, `Alt`, `No-Snap`, hold or double-tap lock).
+* `ui/GestureCheatSheet.kt` — Tiny dismissible card inside Help/First-Launch showing the 2-finger Undo / 3-finger Redo / side-button controls so muscle memory locks in on Day 1.
+
+Next up, would you like me to draft the **actual Kotlin skeleton for `InputGestureRouter.kt` + `FrontBufferInkController.kt`** (with the 3-layer palm rejection and `BUTTON_STYLUS_PRIMARY` latching ready to drop in), or lock down the **color/visual design system & glassmorphic theme tokens** for the studio's own UI shell?

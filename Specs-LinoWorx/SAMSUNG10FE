@@ -1,0 +1,180 @@
+### Why Sequence Milestones as a "Vertical Slice" First
+
+When you build a dual-language studio—a headless Rust core talking to a Kotlin tablet shell—the biggest schedule killer isn't hard math. It is building *horizontally*: polishing five Compose drawers in isolation, building a huge CSS engine in isolation, and only trying to connect them across the UniFFI boundary weeks later. When something breaks across three layers at once, every bug takes hours to untangle.
+
+Instead, we structure the roadmap **vertically**:
+
+1. Lock the build pipeline and automated guardrails first (**M0**).
+2. Send one tiny shape all the way from Rust through UniFFI onto your actual **Samsung Galaxy Tab S10 FE+** glass (**M1**).
+3. Build and test the heavy math purely on desktop where `cargo test` finishes in seconds (**M2**).
+4. Make the S Pen and palm rejection feel trustworthy *before* wrapping it in full UI chrome (**M3**–**M4**).
+5. Protect user files locally (**M5**) *before* letting an external tool like OpenCode write to them (**M6**–**M7**), and leave onboarding polish (**M8**) until real tool events exist to drive it.
+
+Each milestone below ends at a **concrete, testable Exit Gate**—you don't start the next milestone until the previous gate actually passes.
+
+---
+
+### Roadmap Overview: Three Usable Checkpoints
+
+```text
+M0 Foundation & CI
+ └─▶ M1 Walking Skeleton on Tab S10 FE+     ──▶ Checkpoint A: Live auto-updating tablet shell
+      └─▶ M2 Rust Core Engines (Desktop)
+           └─▶ M3 90Hz S-Pen & Palm UX
+                └─▶ M4 Studio UI & CSS Editor ──▶ Checkpoint B: Standalone vector + CSS tablet studio
+                     └─▶ M5 .vui Save & Recovery
+                          └─▶ M6 OpenCode Bundles & Redlines ──▶ Checkpoint C: Offline UI Consolidator
+                               └─▶ M7 Live MCP & DevTools
+                                    └─▶ M8 Onboarding & Hardening ──▶ v1.0-ready Release Candidate
+
+```
+
+*(Treat any time estimates below as rough solo-part-time planning ranges—your actual pace depends heavily on how much boilerplate you generate vs. hand-tune.)*
+
+---
+
+### M0 — Reproducible Foundation & Automated Guardrails
+
+* **Why first:** Fixing feature bloat (like `uniffi/cli` leaking into the `.so`), missing toolchain pins, or 16 KB memory alignment takes 20 minutes on Day 1 and days of untangling once CI and dependencies pile up.
+* **Build:**
+* Repo layout (`engine/src/`, `app/src/main/java/com/studio/designer/{ui,canvas,editor,state,bridge,opencode,storage,onboarding,devtools}`, `scripts/`, `docs/adr/`).
+* `Cargo.toml` (`dev-opt` profile), `engine/Cargo.toml` (`bindgen` feature gate + `engine/uniffi-bindgen.rs`), `engine/build.rs` (16 KB ELF linker flags), `rust-toolchain.toml`, and `gradle/libs.versions.toml`.
+* `scripts/build-android.sh`, `scripts/verify.sh`, `scripts/inject-tab.sh`, `AGENTS.md`, `.github/pull_request_template.md`, ADRs `0001–0005`, and `.github/workflows/ci-verify.yml` (format, Clippy, tests, binding-drift check, and `zipalign`).
+
+
+* **Exit Gate:**
+* A minimal stub `libstudio_engine.so` compiles for `arm64-v8a`, emits Kotlin bindings without pulling `uniffi/cli` into the shared library, passes `bash scripts/verify.sh`, and checks out cleanly as 16 KB aligned.
+
+
+
+### M1 — Walking Skeleton on the Galaxy Tab S10 FE+
+
+* **Why now:** This proves the single riskiest seam—Rust → UniFFI → `android.graphics.Canvas` → physical tablet install—while the codebase is still tiny enough to debug in minutes.
+* **Build:**
+* Minimal `engine/src/uniffi_types.rs` (`DrawCommand`, `get_engine_info()`), `engine/src/lib.rs`, and skeleton `engine/src/scene.rs` (`SlotMap<NodeKey, Node>`, `u64` FFI handles, `revision: u64`, `create_node`, `undo`/`redo` with bounded `VecDeque` cap of 200).
+* `StudioViewModel.kt`, minimal `StudioCanvasView.kt` rendering hardcoded/created `FillPath` and `StrokePath` commands, `MainActivity.kt` edge-to-edge host, and Konsist `ArchitectureTest.kt` (added now that every declared layer holds at least one file).
+* Pinned `studio-dev.keystore` + `.github/workflows/android-tab-build.yml` publishing signed rolling `dev-latest` releases.
+
+
+* **Exit Gate:**
+* `bash scripts/inject-tab.sh full` launches on the Tab S10 FE+ and renders shapes emitted from Rust; triggering one mutation + undo updates the screen.
+* Pushing to `main` builds a signed `arm64-v8a` APK that updates in-place (via Obtainium or ADB) with no signing conflict.
+
+
+
+
+
+### M2 — Headless Rust Core Engines (Desktop-Only Sprint)
+
+* **Why here:** `cargo test --workspace` needs no Android device or emulator, letting you verify geometry, layout, CSS, and SVG edge cases in seconds before coupling them to touch UI.
+* **Build:**
+* `layout.rs`: `taffy` Flexbox/Grid solver with max traversal depth cap (`64`).
+* `css_engine.rs`: `lightningcss` parser, `:root` semantic `--token` variables, cascade evaluation, and structured `CssDiagnostic` (line, column, message) leaving the last valid state intact on syntax errors.
+* `vector.rs`: `kurbo` cubic Bézier primitives, anchor/handle editing, path offsetting, booleans (`Union`/`Subtract`/`Intersect`/`Exclude`), and variable-width spline envelope generation (clamping `left_width`/`right_width >= 0.0`, skipping zero-length normals).
+* `svg_io.rs`: `usvg` import and deterministic SVG export.
+* `spatial.rs`: `rstar` R-tree hit-testing (ignoring locked/hidden nodes), snap-candidate lookup, and zoom-scaled hit-slop helper.
+* Frozen fixture test (`tests/fixtures/scene_v1.json`) and golden output tests for SVG/CSS.
+
+
+* **Exit Gate:**
+* `cargo test --workspace` passes unit, golden, and degenerate-input tests (malformed CSS, non-overlapping booleans, degenerate `WidthStop`, nesting > 64) with zero `.unwrap()` panics on fallible FFI paths.
+
+
+
+
+
+### M3 — 90Hz S-Pen Input, Palm Rejection & Direct Manipulation
+
+* **Why before full panels:** On a tablet, if resting your wrist pans the canvas or the hover ring lags, every panel you add later feels frustrating. Nail the hand feel on an uncluttered canvas first.
+* **Build:**
+* `InputGestureRouter.kt` (`requestUnbufferedDispatch`, 3-layer palm rejection funnel using proximity grace + `ACTION_CANCEL` / `FLAG_CANCELED` + camera snap-back forgiveness, `BUTTON_STYLUS_PRIMARY` latch on `ACTION_DOWN`).
+* Gesture map: 1-finger pan, 2-finger pinch/zoom/rotate, 2-finger tap undo, 3-finger tap redo, 3-finger swipe-down quick menu, 4-finger Zen toggle, plus JVM state-machine tests feeding synthetic `MotionEvent` sequences.
+* `FrontBufferInkController.kt` (`CanvasFrontBufferedRenderer` + `MotionEventPredictor`, zero Rust FFI per hover frame), `OverlayReticleRenderer.kt` (anti-occlusion offset loupe, magnetic snap rulers, hover rubber-band curve), `ModifierPuck.kt` (`Shift`/`Alt`/`No-Snap`, mirrorable), and Samsung DeX shortcut routing.
+
+
+* **Exit Gate:**
+* On the actual Tab S10 FE+: hovering displays crisp 90Hz snap rings (`W`, `A`, `P`, `V`), resting your palm during a stroke causes no stray pan/zoom, holding `Alt` (or the latched side button) produces asymmetric width flares or cusp handles, and edge gestures don't accidentally exit the tool pill.
+
+
+
+
+
+### M4 — Core Workspace Shell & Tablet-Native CSS Editor
+
+* **Why now:** Engine + pen both feel solid, so adding focused controls makes you immediately productive without masking interaction bugs.
+* **Build:**
+* `StudioScaffold.kt` (13.1" 16:10 floating glassmorphic layout), `ModeSwitcher.kt` (`Vector | Layout | Code | Audit | Export` + double-tap Isolation Mode breadcrumb), `FloatingToolbar.kt`, `LayerTreePanel.kt`, `InspectorDrawer.kt` (Appearance Stack + interactive `taffy` box model + token badges).
+* `CssSheetEditor.kt` (`sora-editor` with 120 ms debounced `apply_css_sheet()`, sticky lines, non-destructive diagnostic gutter), `CssSymbolBar.kt` (`--`, `:`, `;`, `{ }`, `var()`, inline color/unit scrubbers), and bidirectional canvas ↔ CSS rule highlighting.
+
+
+* **Exit Gate:**
+* **Checkpoint B reached:** You can draw a vector icon, drop it into a Flex/Grid frame, restyle it live via `sora-editor` or scrubbers, type broken CSS without blanking the canvas, and export a valid standalone `.svg`.
+
+
+
+
+
+### M5 — `.vui` Master Format, Autosave & Crash Recovery
+
+* **Why before OpenCode integration:** Never wire an external writer (or AI agent) into a studio until your local master document can survive crashes, battery loss, and bad edits cleanly.
+* **Build:**
+* `engine/src/storage.rs`: `.vui` ZIP archive (`manifest.json`, `scene.json` with `schema_version` + `min_supported_version` + `extra: BTreeMap`, `spec.css`, `baseline_scene.json`, `assets/*.svg`, optional `underlay.png`, `history/` checkpoints) + explicit `v1 -> vN` migration path.
+* `ProjectDocumentManager.kt`: Layer 1 atomic `.vui.recovery` temp-write-rename (~3s idle + `onPause()`), Layer 2 Figma-style checkpoint rotation + read-only history preview banner, Layer 3 explicit Save vs. Export inside SAF-picked `Documents/VectorUIStudio/`.
+
+
+* **Exit Gate:**
+* Force-stopping the app mid-edit restores the exact active state on relaunch; previewing an old checkpoint keeps live work untouched; reinstalling the APK over USB or GitHub OTA leaves every `.vui` file intact.
+
+
+
+### M6 — OpenCode Handoff Bundles & Screenshot Redline Audit (v0.2.0 Core)
+
+* **Why here:** This completes the offline-first OpenCode loop. File-based bundles work over Syncthing, SAF, or ADB even without a live server—and establish the exact JSON/CSS contracts MCP wraps next.
+* **Build:**
+* `engine/src/opencode_bridge.rs`: sorted `BTreeMap` keys, 2-decimal float normalization, `baseline_scene_json` delta (`diff.json`), pluggable `TargetStackAdapter` trait (`compose`, `qml`, `godot`, `web`), and deterministic `handoff_prompt.md`.
+* `NodeKind::Annotation(RedlineNote)` + `DrawCommand::DrawPinBadge`, `ScreenshotImporter.kt` (4096 px GPU texture cap), `ReferenceUnderlayLayer.kt`, `BundleExporter.kt` (`manifest.json`, `spec.css`, `scene.json`, `diff.json`, `assets/*.svg`, `annotated.png`, `handoff_prompt.md`, ZIP fallback on missing folder), `OpenCodeBridgeDrawer.kt`, and `Ctrl+E`.
+
+
+* **Exit Gate:**
+* **Checkpoint C reached:** Both core loops work end-to-end—(A) import `scene.json` + `spec.css` → edit CSS token/frame → export minimal `diff.json`; (B) import screenshot → annotate with S-Pen redline pins → export legible `annotated.png` + pin table in `handoff_prompt.md`.
+
+
+
+### M7 — Live OpenCode MCP Server & On-Device DevTools
+
+* **Why after M6:** MCP accelerates the proven bundle contract rather than inventing a fragile competing protocol.
+* **Build:**
+* Host companion `tools/studio-mcp/` configured in `opencode.jsonc` (`mcp.servers`, `protocol: "auto"`), exposing `studio://active/*` resources and read/write tools enforcing optimistic `base_rev` checks.
+* Android `LocalBridgeClient.kt` / `McpLiveEndpoint.kt` (`adb reverse tcp:8765 tcp:8765` + optional LAN pairing token), single-`HistoryEntry` undo batching with the **`⚡ OpenCode updated... [Inspect Diff] [Undo]`** banner.
+* `devtools/GitHubReleaseUpdater.kt` + `ui/DevToolsDrawer.kt` (active SHA, FPS / `DrawCommand` count toggle, ring-buffered `EngineError` viewer with copy-report button, and feature flags).
+
+
+* **Exit Gate:**
+* OpenCode reads `diff.json` and pushes `studio_patch_css` with a matching `base_rev` (lands cleanly as one undo step); sending a stale `base_rev` returns the fresh diff instead of overwriting S-Pen work.
+
+
+
+### M8 — User Onboarding, Accessibility & Release Hardening
+
+* **Why last:** Building interactive playground quests *after* tools stabilize avoids rewriting `onboarding_playground.vui` every time an event signature shifts.
+* **Build:**
+* `FirstRunSetupSheet.kt` (skippable, prior-tool presets, Left/Right handedness mirror, `SpenCalibrationPad.kt` pressure floor/ceiling clamp, optional SAF bridge link), `assets/onboarding_playground.vui` (copied to scratch storage on launch) + `PlaygroundQuestHud.kt` (5 real event-driven quests), `ContextualTipHost.kt` (DeX-aware 1-line hints, independent `onboardingVersion` in `DataStore`), and Home Gallery starter tiles.
+* Weekly `cargo-deny` / `cargo-audit` checks, secret hygiene audit (no keystore/PAT in Git), and 200% font-scaling / split-screen layout pass.
+
+
+* **Exit Gate:**
+* Fresh install → Skip or finish all 5 playground quests → force-stop & OTA update preserves `DataStore` settings and user files → full `scripts/verify.sh` passes cleanly.
+
+
+
+---
+
+### Three Pacing Rules That Keep Milestones From Slipping
+
+* **Honor the "Offline First" Cutline (M6 vs. M7):** If time gets tight, ship and *actually use* Checkpoint C (**M6**) on a real UI consolidation project before touching `tools/studio-mcp/`. Real friction from 2–3 real handoff bundles will tell you which MCP tools are actually worth writing.
+* **Keep Upgrade PRs Out of Milestones:** Bump `uniffi`, `lightningcss`, `sora-editor`, or `graphics-core` in standalone PRs between milestones—never mid-feature—so `git bisect` stays clean.
+* **Dogfood at Every Checkpoint:** Use your Tab S10 FE+ for one real task right after M3 (sketch an icon), M4 (tweak a CSS card), and M6 (redline a real screenshot). Ten minutes on glass usually exposes sharper UX truths than another week of planning.
+
+---
+
+Ready to execute **M0 + M1**? I can generate the exact compiling **Rust starter workspace** (`Cargo.toml`, `engine/Cargo.toml`, `engine/build.rs`, `engine/uniffi-bindgen.rs`, `engine/src/uniffi_types.rs`, `engine/src/scene.rs`, and `engine/src/lib.rs`) first so you can run `cargo test --workspace` right away—just say the word.

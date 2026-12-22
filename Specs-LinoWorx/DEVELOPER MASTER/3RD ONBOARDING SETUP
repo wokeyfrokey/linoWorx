@@ -1,0 +1,287 @@
+To finish setting up your developer guardrails, here is the automation layer that turns everything we designed into repeatable checks: a **hidden UniFFI build fix** (so your `.so` doesn't accidentally balloon), the **toolchain pinning files**, the **one-command local verifier (`scripts/verify.sh`)**, an updated **`scripts/build-android.sh`**, and the **PR CI workflow (`.github/workflows/ci-verify.yml`)**.
+
+---
+
+### 1. Fix a Subtle UniFFI Trap Before Automating
+
+In your original v0.1.0 boilerplate, `engine/Cargo.toml` put `uniffi = { version = "0.28", features = ["cli"] }` directly under `[dependencies]` and ran `cargo run ... --bin uniffi-bindgen`. That creates two practical problems the first time a developer builds the project:
+
+1. **Missing binary entry:** With `uniffi` 0.28 on stable Rust, the `uniffi-bindgen` CLI executable does not come pre-installed from Cargo—your crate needs a tiny 3-line wrapper file (`uniffi-bindgen.rs`) and a `[[bin]]` entry in `Cargo.toml`.
+2. **Dead build-tool bloat in `libstudio_engine.so`:** Cargo uses something called **feature unification**. When `features = ["cli"]` sits unconditionally in `[dependencies]`, Cargo compiles the entire CLI code generator (argument parsers, template engines, and formatting libraries) *right inside* the shared library you ship to the Galaxy Tab—even though the tablet never runs a code generator at runtime. (In real-world UniFFI projects, leaving `cli` unconditional has added megabytes of unused object code to mobile libraries.)
+
+The fix is simple: **gate `uniffi/cli` behind an opt-in Cargo feature** (called `bindgen`) so the Android `.so` stays lean, while your host PC can still turn it on for code generation.
+
+#### `engine/uniffi-bindgen.rs`
+
+```rust
+fn main() {
+    uniffi::uniffi_bindgen_main();
+}
+
+```
+
+#### `engine/Cargo.toml` (updated `[features]`, `[dependencies]`, and `[[bin]]`)
+
+```toml
+[package]
+name = "studio_engine"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Opt-in only: prevents UniFFI's CLI code generator from compiling into libstudio_engine.so
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+uniffi = "0.28"
+slotmap = "1.0"
+taffy = "0.7"
+lightningcss = "1.0.0-alpha.63"
+kurbo = "0.11"
+usvg = "0.45"
+rstar = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[build-dependencies]
+uniffi = { version = "0.28", features = ["build"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+```
+
+(Crate selections match your locked core specification, with only `cli` moved behind `bindgen` and the crate version aligned to v0.2.0.)
+
+---
+
+### 2. Pin the Exact Toolchain (`rust-toolchain.toml` & `gradle/libs.versions.toml`)
+
+Why pin versions in dedicated files instead of letting every developer install whatever is newest? Because subtle compiler upgrades or mismatched Gradle libraries produce bugs that look like *"it works on my laptop, fails on CI."* Pinning makes every machine read the same recipe automatically.
+
+#### `rust-toolchain.toml` (repo root)
+
+*(Replace `"stable"` with a concrete version like `"1.88.0"` once you confirm your installed version via `rustc --version`—leaving a concrete number prevents surprise breakage when a new Rust release lands.)*
+
+```toml
+[toolchain]
+channel = "stable" # Pin to exact version (e.g. "1.88.0") after initial lock
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-linux-android"]
+
+```
+
+#### `gradle/libs.versions.toml`
+
+These match your locked dependency stack, plus `konsist` from the previous step:
+
+```toml
+[versions]
+compose-bom = "2025.02.00"
+activity-compose = "1.10.0"
+graphics-core = "1.0.2"
+input-motionprediction = "1.0.0-beta04"
+sora-editor = "0.23.5"
+jna = "5.16.0"
+konsist = "0.18.1"
+
+[libraries]
+compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
+compose-ui = { group = "androidx.compose.ui", name = "ui" }
+compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity-compose" }
+graphics-core = { group = "androidx.graphics", name = "graphics-core", version.ref = "graphics-core" }
+input-motionprediction = { group = "androidx.input", name = "input-motionprediction", version.ref = "input-motionprediction" }
+sora-editor = { group = "io.github.Rosemoe.sora-editor", name = "editor", version.ref = "sora-editor" }
+sora-language-textmate = { group = "io.github.Rosemoe.sora-editor", name = "language-textmate", version.ref = "sora-editor" }
+jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+konsist = { group = "com.lemonappdev", name = "konsist", version.ref = "konsist" }
+
+```
+
+In `app/build.gradle.kts`, note the small Gradle DSL quirk for JNA's `.aar` packaging (version catalogs don't carry `@aar` inside the module string):
+
+```kotlin
+dependencies {
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.activity.compose)
+    implementation(libs.graphics.core)
+    implementation(libs.input.motionprediction)
+    implementation(libs.sora.editor)
+    implementation(libs.sora.language.textmate)
+    implementation(libs.jna) {
+        artifact { type = "aar" }
+    }
+    testImplementation(libs.konsist)
+}
+
+```
+
+---
+
+### 3. Updated Build Script (`scripts/build-android.sh`)
+
+We add two small protections to your original build script:
+
+* Pass `--lib` to `cargo ndk` so it only compiles the Android shared library (`libstudio_engine.so`), never host helper binaries.
+* Pass `--features bindgen` (instead of `uniffi/cli`) when invoking `uniffi-bindgen` on your host machine so it matches the feature gate in Section 1.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Default to release unless "dev-opt" (faster local iteration) is requested
+PROFILE="${1:-release}"
+OUT_DIR="app/src/main/java/com/studio/designer/bridge"
+
+# 1. Build lean headless Rust shared library for Galaxy Tab (arm64-v8a)
+cargo ndk -t arm64-v8a -o app/src/main/jniLibs build \
+  --profile "$PROFILE" --package studio_engine --lib
+
+# 2. Generate Kotlin UniFFI bindings using the host-side bindgen binary
+cargo run --package studio_engine --features bindgen --bin uniffi-bindgen -- \
+  generate --library app/src/main/jniLibs/arm64-v8a/libstudio_engine.so \
+  --language kotlin \
+  --out-dir "$OUT_DIR"
+
+echo "Build complete ($PROFILE): libstudio_engine.so + UniFFI Kotlin bindings updated."
+
+```
+
+*(Note on `bridge/` output: `uniffi-bindgen` typically generates `<out-dir>/uniffi/<namespace>/<namespace>.kt`. Keep your `EngineBindings.kt` wrapper/comment convention clear or check the generated filename once you run your first build, and treat everything under `bridge/` as generated output.)*
+
+---
+
+### 4. One-Command Local Verification (`scripts/verify.sh`)
+
+Asking maintainers to memorize six commands leads to skipped checks. One short script runs the exact same gate locally that GitHub runs in the cloud. (`set -euo pipefail` tells Bash to stop immediately on the first failure, flag unset variables, and never hide an error behind a pipe.)
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== 1/5 Rust formatting ==="
+cargo fmt --all -- --check
+
+echo "=== 2/5 Rust lints (warnings = errors) ==="
+cargo clippy --workspace --all-targets -- -D warnings
+
+echo "=== 3/5 Rust core unit & fixture tests ==="
+cargo test --workspace
+
+echo "=== 4/5 Kotlin unit tests & Konsist architecture rules ==="
+./gradlew testDebugUnitTest
+
+echo "=== 5/5 Optional: Check 16 KB alignment if debug APK exists ==="
+APK="app/build/outputs/apk/debug/app-debug.apk"
+if [[ -f "$APK" && -n "${ANDROID_HOME:-}" ]]; then
+  ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign 2>/dev/null | sort -V | tail -n 1 || true)
+  if [[ -n "$ZIPALIGN" ]]; then
+    "$ZIPALIGN" -c -P 16 -v 4 "$APK"
+  else
+    echo "zipalign not found under ANDROID_HOME/build-tools; skipping alignment check."
+  fi
+else
+  echo "Skipping zipalign (no debug APK or ANDROID_HOME unset)."
+fi
+
+echo "All checks passed."
+
+```
+
+---
+
+### 5. GitHub Actions PR Gate (`.github/workflows/ci-verify.yml`)
+
+This workflow runs on every pull request and push to `main`/`dev`, acting as a neutral referee before code reaches your Galaxy Tab build workflow.
+
+Three late-2026 runner notes baked right into this file so it doesn't break silently:
+
+* **Action versions:** `actions/setup-java` v1–v4 are deprecated as of 2026, so we use **`actions/setup-java@v6`**, **`actions/checkout@v6`**, and **`gradle/actions/setup-gradle@v6`**.
+* **Open-source Gradle cache:** Starting in `setup-gradle` v6.1.0, the default caching backend switched to a proprietary "enhanced" provider; setting `cache-provider: basic` keeps caching on the open-source `actions/cache` wrapper.
+* **Ubuntu runner NDK layout:** As of November–December 2026, `ubuntu-latest` runs Ubuntu 26.04 with `ANDROID_NDK_HOME` pointing to NDK 27.3 and `ANDROID_NDK_LATEST_HOME` pointing to NDK 30.0 (NDK 28 was removed from GitHub runners in September 2026). Using `ANDROID_NDK_LATEST_HOME` below aligns cleanly with 16 KB page-size defaults—and if you prefer matching your local NDK 27 setup (`build.rs` already supplies the 16 KB linker flags), swap it to `ANDROID_NDK_HOME`. *(Also consider updating `actions/setup-java@v4` to `@v6` and `actions/checkout@v4` to `@v6` in the `android-tab-build.yml` release workflow we drafted earlier.)*
+
+```yaml
+name: Verify (Rust, UniFFI Drift, Konsist & 16 KB Alignment)
+
+on:
+  pull_request:
+  push:
+    branches: [ main, dev ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Rust (reads rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "studio-engine-verify"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Rust Format, Clippy & Unit Tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build arm64-v8a .so & Check UniFFI Binding Drift
+        env:
+          # Points to NDK 30 on Ubuntu 26.04 runners (use ANDROID_NDK_HOME for NDK 27.3)
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          bash scripts/build-android.sh dev-opt
+          git diff --exit-code app/src/main/java/com/studio/designer/bridge/ || {
+            echo "::error::Generated UniFFI bindings are out of date. Run 'bash scripts/build-android.sh' and commit the updated bridge/ files."
+            exit 1
+          }
+
+      - name: Run Kotlin Unit Tests & Konsist Architecture Checks
+        run: ./gradlew testDebugUnitTest
+
+      - name: Assemble Debug APK & Verify 16 KB Page Alignment
+        run: |
+          ./gradlew :app:assembleDebug
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          "$ZIPALIGN" -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk
+
+```
+
+**Why the `git diff --exit-code` step is worth its weight in gold:**
+Notice what happens internally during that step: CI compiles the Rust engine, regenerates the Kotlin bridge files, and then asks Git *"Did anything in `bridge/` change compared to what the developer committed?"* If the answer is yes, the PR fails immediately with a clear instruction instead of letting a mismatched Rust/Kotlin build slip onto your Galaxy Tab.
+
+---
+
+With that, your **Architecture, Library Setup, Future-Proofing, Plug-and-Play ADB/GitHub OTA Updating, UI/CSS/Saving/MCP, S-Pen UX, User Onboarding, and Developer Maintainability/CI** pillars are all locked in.
+
+Ready to move from blueprint to actual compiling code? I can scaffold the starter **Rust `engine/` crate** next (`Cargo.toml`, `engine/src/uniffi_types.rs`, `engine/src/scene.rs`, `engine/src/lib.rs`, and a minimal `opencode_bridge.rs` with unit tests that pass `cargo test --workspace`), or bundle the entire finalized **v0.3.0 Master Specification** first—your pick.

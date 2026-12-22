@@ -1,0 +1,128 @@
+When you move from **Vector Mode** to **Layout (`2`)** and **Code / CSS (`3`)**, the fundamental problem changes completely.
+
+In vector drawing, you are placing *ink* at exact coordinates—if a logo curve sits at `(42, 18)`, it stays there forever. In UI design, words change length, languages expand, and screens shift from phones to 13.1-inch tablets. If every button were pinned to fixed coordinates, changing `"Buy"` to `"Complete Purchase"` would smash straight into the price label next to it.
+
+**Figma’s layout tools** and **CSS stylesheets** solve that exact same problem from two angles—one visual, one textual:
+
+* Think of **layout rules** like **elastic shelves**: instead of gluing books onto a wall, you tell the shelf *"keep 16 px of breathing room on the sides, space items 8 px apart, and wrap cleanly to the next row if things get tight."*
+* Think of **CSS tokens and rulesets** like **labeled paint cans and recipes**: instead of walking around repainting 40 buttons one by one, you update `--accent-primary` once, and every object pointing to that label updates together.
+
+Because **LinoWorx** puts real CSS parsing (`lightningcss`) and real CSS Flexbox/Grid solving (`taffy`) inside its Rust core, it bridges visual layout and actual code more directly than pure mockup tools.
+
+---
+
+### 1. Figma-Style Layout Tools (`Layout` Mode: `2`)
+
+Inside `Layout` Mode, your tools stop treating artwork as frozen paths and start treating rectangles as **smart containers** whose children negotiate space automatically.
+
+#### Frame (`F`) & Auto Layout (`Flexbox` + `CSS Grid`)
+
+* **Why it exists:** A plain group is just a folder; resizing it stretches or ignores its contents. A **Frame** with Auto Layout behaves like a living box governed by rules—direction, padding, gap, alignment, and wrap.
+* **Three sizing rules you pick on every axis (width and height separately):**
+* **Fixed:** Stays an exact measurement (for example, a `180 px` banner image or `44 dp` touch target).
+* **Hug contents:** Shrinks or expands tightly to wrap whatever is inside (for example, a button growing wider when its label lengthens).
+* **Fill container:** Stretches to claim available leftover space inside its parent.
+* *Common pitfall to guard against in LinoWorx:* Setting a parent to **Hug** while its child is set to **Fill** along the same axis creates a circular instruction—each asks the other how big it should be, typically collapsing to `0 × 0`. Showing a gentle inline warning prevents confusing invisible frames.
+
+
+* **Spacing controls:** **Padding** is the cushion *inside* the container's walls; **Gap** is the alley *between* siblings (with **`Auto`** distributing items cleanly to opposite ends, just like `justify-content: space-between`). **Wrap** lets horizontal items like tag chips flow onto a new line automatically.
+* **Min / Max bounds:** Let a flexible card grow and shrink smoothly while refusing to become narrower than `280 px` or wider than `480 px`—useful for responsive screens without manually creating five artboard copies.
+* **Ignore Auto Layout (formerly *Absolute position*):** The deliberate escape hatch. If you need a red notification dot perched on the corner of a button—or a close `×` tucked into the top-right of a modal—toggling this removes the child from sibling flow while pinning it to its parent frame's edges with **Constraints**.
+
+**Why LinoWorx + `taffy` handles CSS Grid more faithfully than Figma's Grid flow:**
+Figma's **Grid auto-layout** (unveiled at Config 2025, noted in open beta in 2026) adds a genuine 2D flow with row/column gaps, variable-backed spacing, item swapping, and content reflow when rows or columns are removed. However, as documented through 2025–2026, it still stops short of full CSS Grid: tracks accept only fixed `px` or `Auto` (similar to `1fr`), without arbitrary percentage tracks, named grid areas, `repeat(auto-fit / auto-fill)`, or `subgrid`, and its `Hug contents` behavior on rows/containers initially remained limited. Because LinoWorx drives `taffy` (`0.7` in your locked spec)—a Rust layout engine that implements the CSS Block, Flexbox, and Grid algorithms directly—your visual frames map much closer to real production CSS and Jetpack Compose/Web layouts.
+
+#### Text Tool (`T`)
+
+* **Why it matters inside layout:** Unlike a static glyph outline, live text changes its own size whenever you swap copy or font weight. In LinoWorx, text nodes sit inside `slotmap` as `NodeKind::Text`, exposing line height, wrapping width (`max_width`), alignment, and font family tokens so changing a string automatically asks `taffy` to reflow the button, card, or navbar wrapping it.
+
+
+
+#### Components, Properties & Native Slots (Design-System Layer)
+
+Think of a **Component** like a rubber stamp and **Instances** like the inked impressions: change the stamp once, and every card across your project updates. Beyond basic stamps, modern Figma systems (through 2026) rely on four clean building blocks worth mirroring as **LinoWorx's post-core design-system tier**:
+
+* **Variants:** Bundled visual states of the *same* component—for example, `Default`, `Pressed`, `Disabled`, or `Compact` vs. `Expanded`.
+* **Component Properties:** Lightweight switches that stop variant counts from exploding—**Boolean** (show/hide an icon), **Text** (editable button label without breaking the link), and **Instance Swap** (pick an icon from an approved list).
+* **Slots (Figma open beta, March 2026):** Solves the classic *"card body"* headache. Previously, putting custom content inside a modal or card instance forced designers to either **detach** it (losing future design-system updates), pack 20 hidden layers inside, or duplicate near-identical variants. A **Slot** designates one open interior frame where consumers can drop approved child components freely while keeping the outer card's padding, border, and shadow locked to the master. (This fits naturally onto the `Component/Slot` placeholder we reserved in `Layout` Mode.)
+* **Check Designs (non-LLM token auditor):** Announced at Schema 2025, Figma added a deterministic scanner that flags hard-coded hex colors, radii, type sizes, and spacing values and suggests the closest system variable. In LinoWorx, that same idea requires zero AI—it is a quick numeric/color comparison in Rust (`css_engine.rs`) that turns sloppy drafts into clean OpenCode token sheets!
+
+---
+
+### 2. CSS Tools & Pipeline (`Code / CSS` Mode: `3` + `sora-editor`)
+
+A crucial architectural nuance to keep crystal clear before implementing `engine/src/css_engine.rs`: `lightningcss` is not a full web browser engine.
+
+Understanding the exact two-step handoff inside `css_engine.rs` explains why each CSS tool exists:
+
+1. **`lightningcss` (The Grammar Parser & Normalizer):** Built on Mozilla's `cssparser` and `selectors`, it reads raw text and outputs **typed property values** rather than sloppy strings—so `#f00` parses as structured RGB, `0` parses as `0px`, and syntax like CSS Nesting, logical properties, `color-mix()`, `oklch()`, `display-p3`, `clamp()`, and media-query ranges are understood natively. It also supports `error_recovery` mode so one typo doesn't crash parsing the rest of the sheet.
+2. **Your Cascade & Token Resolver (Inside `css_engine.rs`):** Because `lightningcss` focuses on parsing, transforming, and minifying rather than live DOM inheritance, your small resolver layer walks the AST, resolves `:root` custom variables (`var(--space-md)`), matches each node's `css_class` plus inline overrides, and writes final values into `ResolvedStyle` and `taffy::Style`.
+
+
+
+> **Practical parser catch for `sora-editor` diagnostics:** `lightningcss` records each rule's **starting** location only (`line` zero-indexed, `column` one-indexed in UTF-16 code units), without end positions or character slices. When wiring diagnostic squiggles in `CssSheetEditor.kt`, expect to highlight from the rule's start line/token unless you compute token end-spans in a tiny helper.
+> 
+> 
+
+#### The 5 Core CSS Tools in LinoWorx
+
+* **Design Tokens (`:root` Custom Properties) & Modes:** Mirrors Figma Variables—you separate **primitive values** (`--blue-500`) from **semantic roles** (`--color-accent`), swap themes by overriding token blocks (Light vs. Dark vs. Brand modes), and scope autocomplete so spacing tokens appear in `padding`/`gap` rather than drowning out color suggestions.
+
+
+* **Selector Rulesets & Class Binding (`.card-primary`):** Every scene node holds an optional `css_class`. Rather than editing 12 cards manually, **Pick Element (`I`)** selects a card, displays its bound class alongside inherited `:root` values, and lets you tweak one ruleset—lighting up tiny *override dots* whenever an individual node breaks away from its shared class with an inline tweak.
+
+
+* **Composite Styles (Text & Layer Effects):** Single values like `--radius-md` behave like variables; multi-property bundles like a heading typography block or elevation recipe (`DropShadow`, `InnerShadow`, `GaussianBlur`) behave like Figma's **Text/Effect Styles**, referencing tokens inside them.
+
+
+* **Modern Shorthands & Math Functions:** Because `lightningcss` understands `place-items`, two-value `overflow`, logical properties (`padding-inline`), `clamp()`, `calc()`, `round()`, and modern color spaces (`oklch`, `color-mix()`, `display-p3`), OpenCode can paste clean, contemporary CSS directly into `sora-editor` without throwing false parse errors—and LinoWorx's resolver translates the supported subset straight into `taffy` + `android.graphics.Canvas`.
+
+
+* **Live Debounced Sheet & Safe-Fail Diagnostics:** Keystrokes in `sora-editor` debounce by `120 ms` before calling `apply_css_sheet()`. When you're halfway through typing `padding: 1`, `lightningcss` flags the exact start line/column while the **last valid resolved layout stays painted calmly on screen**—zero blank-canvas flashes.
+
+
+
+---
+
+### 3. The Figma ↔ CSS ↔ `taffy` Translation Map
+
+One of the hardest parts of hybrid design-and-code work is translating between designer vocabulary and engineer vocabulary. LinoWorx treats them as two dialects of the exact same data:
+
+| Figma Term | CSS Equivalent (`spec.css`) | Rust / `taffy` Mapping |
+| --- | --- | --- |
+| Horizontal / Vertical Auto Layout | `display: flex; flex-direction: row / column` | `Display::Flex`, `FlexDirection`
+
+ |
+| Grid Auto Layout | `display: grid; grid-template-columns / rows` | `Display::Grid` + track sizing
+
+ |
+| **Hug contents** | `width: auto` / `fit-content` | `Dimension::Auto` / content sizing |
+| **Fill container** | `flex-grow: 1` / `100%` / `1fr` | `flex_grow: 1.0` / percent / `fr` |
+| **Fixed** | `width: 320px` (or `dp` hint) | `length(320.0)` |
+| **Gap: Auto** | `justify-content: space-between` | `JustifyContent::SpaceBetween` |
+| **Wrap** | `flex-wrap: wrap` | `FlexWrap::Wrap` |
+| **Ignore auto layout** + Constraints | `position: absolute` + `top/right/bottom/left` | `Position::Absolute` + `inset` |
+| **Min / Max Width & Height** | `min-width`, `max-width`, `min-height`, `max-height` | `min_size` / `max_size` |
+| **Variables** (with Modes) | `:root { --tok: ... }` + theme overrides | Token table in `css_engine.rs`
+
+ |
+| **Variants** (states) | State/modifier classes (`.is-active`, `.sm`) | Selector cascade variants in `css_engine.rs`
+
+ |
+| **Slots** | Child container / Compose `@Composable` slot | Designated placeholder `Frame` node
+
+ |
+| **Dev Mode / Code Connect** | `spec.css` + `diff.json` + `handoff_prompt.md` | OpenCode Handoff Bundle (`opencode_bridge.rs`) |
+
+*(Note: Compose, QML, and Godot don't use raw CSS directly—LinoWorx uses CSS as its clean, universal intermediate language, and your OpenCode target adapter translates those resolved values into `Modifier.padding(...)`, `Row`/`Column`, QML anchors, or Godot `Container` props.)*
+
+---
+
+### 4. Where LinoWorx Draws the Line (Scope Discipline)
+
+Just as we left textured brushes and 3D extrusions out of Vector Mode, keep **browser-engine baggage** out of CSS & Layout Mode:
+
+* **Out of scope inside LinoWorx:** Full HTML DOM quirks (collapsing margins, inline floats, `z-index` stacking-context edge cases across arbitrary pseudo-elements), JavaScript execution, `@keyframes` / CSS transition timelines, and full `iframe` web rendering.
+
+
+* **Keep `css_engine.rs` explicitly documented:** Whenever a CSS property parsed by `lightningcss` doesn't map to Android `Canvas` or `taffy` (for example, `box-decoration-break` or `filter: backdrop-filter` on arbitrary nested artwork), emit a gentle **non-fatal warning diagnostic** (*"Preserved for OpenCode export — not previewed on canvas"*) instead of dropping it silently. That way OpenCode still keeps full fidelity in your exported `spec.css` while the user always knows what the tablet canvas is approximating.

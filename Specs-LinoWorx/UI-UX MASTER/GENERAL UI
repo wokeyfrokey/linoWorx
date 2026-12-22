@@ -1,0 +1,242 @@
+When you try to combine **Adobe Illustrator** (free-form vector art), **Figma** (box-based UI layout and developer handoff), and a **code editor** (CSS stylesheets) onto a single tablet screen, the natural temptation is to show every tool at once. On a desktop monitor with a mouse, you can get away with dense sidebars. On glass with an S-Pen and fingers, that clutter destroys two things at once: it shrinks your drawing space, and it forces your hands to hunt for tiny targets instead of designing.
+
+Here is the physical reality we are designing around on your **Samsung Galaxy Tab S10 FE+**: a **13.1-inch, 16:10 (2880×1800 px, 259 PPI, 90Hz)** IPS panel—roughly **28.2 × 17.6 cm** of visible canvas in landscape. That feels close to a compact laptop screen, taller than a widescreen 16:9 display, which is *excellent* for stacking a layout canvas above a CSS sheet—as long as drawers only occupy space when you actually need them.
+
+To make the studio feel effortless rather than crowded, every UI decision below starts from **why** a desktop app designed it that way, then adapts it cleanly to your locked Rust + Compose architecture (`libstudio_engine.so`, `slotmap`, `taffy`, `lightningcss`, `kurbo`, `usvg`, `rstar`, `sora-editor`, and `CanvasFrontBufferedRenderer`).
+
+---
+
+### 1. Workspace Modes: Borrowing Affinity’s Clarity Without the Bloat
+
+Think of **modes** (what Affinity calls *Personas* or Studios) as changing the workbench tools without moving the piece of wood you are building. All your layers and shapes remain the exact same nodes inside Rust's `slotmap` scene graph—switching modes simply swaps the visible tool pill and right-hand inspector controls so your S-Pen never accidentally drags a Flexbox margin when you meant to tweak a Bézier curve.
+
+We deliberately **skip** Affinity's Pixel Persona (raster brushes stay out of scope) and borrow **five focused modes** across the top-center pill switcher:
+
+| Mode (Shortcut) | Borrowed From | Core Mental Model | Visible Left Tool Pill | Context Right Inspector |
+| --- | --- | --- | --- | --- |
+| **Vector** (`1`) | Illustrator + Affinity Vector | Free-form mathematical paths (`kurbo`)
+
+ | Select (`V`), Node (`A`), Pen (`P`), Width Spline (`W`), Shape | Anchor coords, handle symmetry, Boolean ops (`Union`/`Subtract`/`Intersect`/`Exclude`), Variable-width stops, Stroke caps/joins |
+| **Layout** (`2`) | Figma Design & Auto Layout | Constraint boxes inside boxes (`taffy`)
+
+ | Select (`V`), Frame (`F`), Text (`T`), Component/Slot | Flex/Grid direction, gap, padding box model, sizing (`hug` / `fill` / `fixed`), corner radii, **Appearance Stack** (fills/strokes/effects) |
+| **Code / CSS** (`3`) | DevTools Elements + VS Code | Source-of-truth stylesheets (`lightningcss`)
+
+ | Select (`V`), Pick Element (`I`), Text (`T`), Frame (`F`) | Split/docked `sora-editor` CSS sheet, `:root` semantic token swatches, live diagnostic gutter |
+| **Audit / Dev** (`4` or `Shift+D`) | Figma Dev Mode | Inspection, diffing & redline review | Select (`V`), Measure (`M`), Redline (`R`), Pin Note | Locked screenshot underlay opacity/grid, numbered `RedlineNote` pins, `Ready for OpenCode` toggle, `diff.json` delta inspector |
+| **Export / Slice** (`5`) | Affinity Export Persona | Packaging masters into delivery files | Slice (`S`), Select Slice (`V`) | Auto-slices from artboards/icons, SVG/PNG/CSS presets, 1-tap **OpenCode Handoff Bundle** & MCP push |
+
+**Why Isolation Mode matters on glass (Illustrator cue):**
+When you design a card inside a navbar inside a page frame, tapping with an S-Pen often grabs the wrong nested layer. Double-tapping any group or frame enters **Isolation Mode**: the rest of the canvas dims softly, a breadcrumb pill appears at the top-left (`Page > Header > NavButton`), and `rstar` hit-testing restricts selection to that frame's children until you tap the background or press `Esc`.
+
+---
+
+### 2. The 13.1" Landscape Layout Blueprint (`StudioScaffold.kt`)
+
+At **16:10 landscape (2880×1800)**, keeping fixed left *and* right sidebars open all the time would eat roughly 40% of your width. Instead, `StudioScaffold.kt` floats slim glassmorphic pills directly over a full-bleed 90Hz canvas and pins drawers **on demand**:
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│ [≡ File · ● Saved]   [ Vector | Layout | Code | Audit | Export ]   [⚡MCP] │ ← Top thin bar (44dp)
+├──────┬─────────────────────────────────────────────────────────┬───────────┤
+│      │  Breadcrumb: Home > Card > BuyBtn (Isolation)           │           │
+│ [V]  │                                                         │ Inspector │
+│ [A]  │                                                         │ / Layers  │ ← Collapsible
+│ [P]  │              Full-Bleed 90Hz Canvas                     │ (280dp,   │   dock or
+│ [W]  │        (android.graphics.Canvas + FrontBuffer)          │  pinned   │   float
+│ [T]  │          • S-Pen: Draw / Edit / Redline                 │  in DeX)  │
+│ [F]  │          • 1 Finger: Pan  |  2 Fingers: Zoom/Rotate     │           │
+│ [M]  │          • 2-Tap: Undo    |  3-Tap: Redo                │ • Tokens  │
+│ [R]  │                                                         │ • Layout  │
+│      │                                                         │ • Appear. │
+├──────┴─────────────────────────────────────────────────────────┴───────────┤
+│ [ .card-primary ]  [ -- | : | ; | { | } | var() | px | # ]  [Dock ⇄ Bottom]│ ← CSS Bar / Drawer
+│  1 │ .card-primary { padding: var(--space-md); gap: 12px; ... }            │   (expands in Code
+└────────────────────────────────────────────────────────────────────────────┘   or on tap)
+
+```
+
+* **Right Drawer Tabs (1 column, never 2 side-by-side by default):** Switch swiftly between **Layers** (`LayerTreePanel.kt`), **Inspect** (`InspectorDrawer.kt`), and **Bridge** (`OpenCodeBridgeDrawer.kt`). In **Samsung DeX** or landscape full-screen when you explicitly pin both, the 13.1" panel comfortably handles a slim 220dp Layers rail + 260dp Inspector rail while leaving > 60% width for artboards.
+* **Appearance Stack (Illustrator cue) + Auto Layout Box Model (Figma cue):** Instead of hunting across five sub-menus for borders and shadows, `InspectorDrawer.kt` displays one ordered stack mirroring Rust's `Node` struct:
+
+
+1. **Class & Tokens** — Displays bound `css_class` (e.g., `.btn-primary`) with a tap-to-jump button straight into `CssSheetEditor.kt`.
+2. **Layout (`taffy`)** — Interactive visual box showing padding/margin numbers around a rectangle, plus `row / column / grid` toggles.
+3. **Appearance (`style` + `effects`)** — Reorderable rows for Fill, Stroke (or Variable-Width Profile), Corner Radius, and Layer Effects (`DropShadow`, `InnerShadow`, `GaussianBlur`). Each property shows a tiny **token badge** (e.g., `--radius-lg`) or an **override dot** if you tweaked it inline rather than in CSS.
+
+
+
+
+* **Gesture Safety:** Keep the `FloatingToolbar.kt` pill on the **opposite edge from your writing hand** (configurable left/right toggle in settings) so your palm resting near the bottom corner never toggles a tool while hovering with the S-Pen.
+
+---
+
+### 3. Making CSS Stylesheet Editing Effortless on a Galaxy Tab S10 FE+
+
+Why does coding CSS on a tablet usually feel terrible? Not because people forget CSS syntax, but because **virtual keyboards bury every symbol CSS depends on** (`--`, `:`, `;`, `{`, `}`, `(`, `)`, `#`, `.`), and switching between typing blind code and tapping visual canvas elements breaks your train of thought.
+
+Here is how to turn `CssSheetEditor.kt` (powered by `sora-editor`) into a genuinely comfortable tablet code editor:
+
+1. **Custom CSS Symbol & Snippet Accessory Bar (`CssSymbolBar.kt`)**
+* Mount `sora-editor`'s `SymbolInputView` directly above the soft keyboard (and keep it slimly docked when folded).
+* Single-tap buttons insert the high-friction CSS tokens: `--`, `: `, `;`, `{ }`, `var(--)`, `calc()`, `#`, `.`, `px`, `dp`, `%`, `flex`, `grid`, plus cursor arrows (`◀ ▶`) and Undo/Redo.
+* Keep snippet triggers built in (e.g., typing `tok` expands a `:root` variable line; `fx` expands `display: flex; flex-direction: row; gap: var(--space-md);`).
+
+
+2. **Bidirectional Canvas ↔ CSS Element Binding (Chrome DevTools Elements feel)**
+* **Canvas → Code:** Tap any node in `Code / CSS` mode and the editor automatically highlights or filters to its matching ruleset (plus a read-only **"Inherited from `:root`"** token strip above it).
+* **Code → Canvas:** Placing your cursor inside a `.card-header` rule gently outlines every canvas node sharing that class—making refactors obvious before you even type.
+
+
+3. **Inline Visual Scrubbers (S-Pen & Finger Micro-Controls)**
+* You should not have to type `14px`, backspace, type `16px`, backspace, type `18px` just to eyeball spacing.
+* Tapping any **color hex / color token**, **spacing/radius unit**, or **opacity value** pops a lightweight floating scrubber or swatch wheel right next to the editor line. Dragging it with the S-Pen updates the exact text span live, triggering the **120 ms debounced `apply_css_sheet()`** call through `lightningcss`.
+
+
+
+
+4. **Tablet-Ergonomic Editor Mechanics**
+* **Sticky Lines:** Keeps the current selector name (`.card-primary {`) pinned at the top edge as you scroll through long declarations so you never lose context on a short bottom split-pane.
+* **Pinch-to-Zoom Font Size + Word Wrap:** Comfortable reading whether you're holding the tablet close with the S-Pen or sitting back on a DeX keyboard stand.
+* **Non-Destructive Error Handling:** If you are mid-sentence typing `padding: 12`, `lightningcss` returns line/column diagnostics without clearing the canvas—`sora-editor` underlines the exact span and shows a tooltip while your last valid layout stays calmly visible.
+
+
+* **Physical Keyboard Mode (DeX):** Full PC-style navigation (`Ctrl+Space` autocomplete, `Tab`/`Enter` commit, `Ctrl+/` comment toggle, `Home`/`End`).
+* *Version note for future upgrades:* `app/build.gradle.kts` locks `sora-editor` at `0.23.5`, whereas newer releases (as of late 2026) replaced methods like `setDiagnostics()` and `setInlayHints()` with provider-registration APIs (`registerDiagnosticProvider()` and `registerInlayHintProvider()`) and added built-in color/text inlay hints. Wrapping `sora-editor` behind your own `CssSheetEditor.kt` state adapter ensures you can adopt inline color swatches and newer APIs later without rewriting `StudioViewModel.kt`.
+
+
+
+
+
+---
+
+### 4. File Types, Saving, Autosave & Crash Recovery
+
+A classic way design apps lose people's work is blurring **Save** (preserving your editable master) with **Export** (flattening a copy to share). Android adds a second wrinkle: the OS can reclaim background apps silently if you switch away to check OpenCode or Chrome.
+
+Borrowing the strongest habit from each desktop app solves both problems:
+
+* **From Affinity:** Keep one **unified editable master format** (like Affinity's `.af` format, updated in September 2026) with an explicit **Save vs. Export** boundary and iPad-style working copies (**Live Documents**).
+* **From Figma:** Keep automatic **checkpointed version history** (Figma records checkpoints roughly every 30 minutes plus autosaves on crash/disconnect, alongside manually named milestones)—and make viewing an old version **read-only** so inspecting history never accidentally overwrites live work.
+* **From Illustrator:** Write separate **crash-recovery files** in the background (like Illustrator's `.ai`/`.aid` `DataRecovery` auto-backup) so a sudden crash always offers a clean restore prompt on relaunch.
+
+#### Native & Interchange File Types
+
+| Extension / Artifact | Role | Format Under the Hood | Editable Master? |
+| --- | --- | --- | --- |
+| **`.vui`** | **Native Project File** (Save / Open) | Structured ZIP archive containing `manifest.json`, `scene.json` (`schema_version: 1`), `spec.css`, `baseline_scene.json`, `assets/*.svg`, `underlay.png` (optional), and `history/` checkpoints
+
+ | **Yes** — full layers, width stops, annotations, baseline diffs |
+| **`.vui.recovery`** | **Crash-Recovery Working Copy** | Atomic temp-write journal of the active working document (stored safely in app storage + mirrored pointer) | Recovery only |
+| **`.css` (`spec.css`)** | **Live Coding Sheet** | Plain CSS-like file parsed by `lightningcss`
+
+ | Code-editable (synced 2-way with OpenCode) |
+| **`.svg`** | **Vector Interchange** | Clean standalone SVG (`usvg` import / deterministic serializer)
+
+ | Vector paths only (no Flex/Grid rules) |
+| **`.png`** | **Annotated Reference / Preview** | Flattened underlay + redlines + numbered pin badges (max 4096 px GPU load cap) | No (flattened delivery) |
+| **`<bundle_id>/` or `.zip`** | **OpenCode Handoff Bundle** | `manifest.json` + `spec.css` + `scene.json` + `diff.json` + `assets/*.svg` + optional `annotated.png` + `handoff_prompt.md` | Interchange package |
+
+#### 3-Layer Autosave & Recovery Pipeline (`engine/src/scene.rs` + `app/.../storage/`)
+
+1. **Layer 1 — Instant Atomic Working Copy (Every ~3 sec idle + every `onPause()`):**
+* An **atomic write** means the app writes the updated snapshot to `project.vui.tmp` first, flushes it to disk, and *then* renames it over `project.vui.recovery`. If the battery dies mid-save, your previous recovery file stays completely intact instead of turning into corrupt gibberish.
+* When you reopen the studio after a force-close or tablet reboot, you drop right back into your Live Document (with a subtle toast if a crash snapshot was recovered).
+
+
+2. **Layer 2 — Version History Checkpoints (Figma-style):**
+* Automatically records a lightweight compressed snapshot inside `history/` every **20 minutes of active editing**, plus **right before** any `import_bundle()`, `export_opencode_bundle()`, or **OpenCode MCP write batch**.
+* Manual named checkpoints (`Ctrl+Alt+S`, e.g., *"Before Hero Card Refactor"*) stick around permanently; old unnamed auto-checkpoints rotate automatically (keeping the latest 30) so tablet storage stays lean.
+* Previewing an older checkpoint opens in **read-only view** with a banner (`Viewing Snapshot — Restore Copy | Return to Live`) so inspecting history can never trigger an accidental autosave rollback.
+
+
+3. **Layer 3 — Explicit Export & Live Slices (Affinity-style):**
+* Tapping `Save` (`Ctrl+S`) updates the `.vui` master (living in your SAF-selected shared folder like `Documents/VectorUIStudio/` so APK reinstalls/GitHub OTA updates never touch it).
+* Tapping `Export` (`Ctrl+E`) writes clean `.svg`, `spec.css`, `annotated.png`, or the OpenCode Handoff Bundle without altering your working master.
+
+
+
+---
+
+### 5. First-Class OpenCode MCP Interoperability (Read & Write)
+
+What is **MCP (Model Context Protocol)** in plain terms? Think of your older Handoff Bundle folder as passing sticky notes back and forth through a door slot: it works reliably, requires zero network setup, and always gives you a paper trail—*but* you still have to manually tap Export, tell OpenCode to read the folder, and manually re-import what it changes. **MCP** replaces the door slot with a standardized phone line: OpenCode can directly **inspect** your active design (**Resources & Read Tools**) and **propose structured edits** (**Write Tools**) using strict JSON schemas instead of guessing file locations.
+
+Because we intentionally avoid running heavy AI services on the Galaxy Tab, the cleanest setup is a **tiny host-side MCP server (`tools/studio-mcp/`)** running beside OpenCode on your PC. It reads and writes your synced `.opencode/ui_bridge/` directory (and optionally forwards live over `adb reverse tcp:8765 tcp:8765` or LAN HTTP to `LocalBridgeClient.kt` on your tablet).
+
+#### OpenCode Configuration (`opencode.jsonc` — Current 2026 Schema)
+
+OpenCode configures MCP servers under `mcp.servers` in `opencode.jsonc` (supporting either `"type": "local"` over stdio or `"type": "remote"` over Streamable HTTP). Set `protocol: "auto"` so OpenCode probes for the stateless **2026-07-28 MCP specification** (which retired the older `initialize` handshake and `Mcp-Session-Id` headers in favor of stateless `_meta` and `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` headers) and gracefully falls back to `legacy` if a server uses an earlier revision:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "vector-ui-studio": {
+        "type": "local",
+        "command": ["node", "tools/studio-mcp/index.js"],
+        "cwd": ".",
+        "environment": {
+          "BRIDGE_DIR": ".opencode/ui_bridge",
+          "TABLET_URL": "http://127.0.0.1:8765"
+        },
+        "protocol": "auto"
+      }
+    }
+  }
+}
+
+```
+
+#### Read & Write MCP Contract (Resources + Tools)
+
+| Direction | Endpoint | Purpose |
+| --- | --- | --- |
+| **Read (Resource)** | `studio://active/manifest.json` | Current mode (`code_consolidate` vs. `screenshot_audit`), target stack, canvas dimensions, and monotonic `revision` number (read via OpenCode's built-in `list_mcp_resources` / `read_mcp_resource`) |
+| **Read (Resource)** | `studio://active/spec.css` | Live semantic `:root` tokens and consolidated rulesets |
+| **Read (Resource)** | `studio://active/scene.json` | Flat `slotmap` scene tree with resolved `taffy` bounding boxes |
+| **Read (Resource)** | `studio://active/diff.json` | Minimal delta vs. `baseline_scene_json` (keeps OpenCode's context window lean) |
+| **Read (Resource)** | `studio://active/annotated.png` | Flattened screenshot underlay with S-Pen redlines and numbered `RedlineNote` pins |
+| **Read (Tool)** | `studio_get_node(node_id)` | Inspect one node's resolved CSS, `taffy` rect, `width_profile`, and annotations without loading the whole file |
+| **Read (Tool)** | `studio_list_annotations(status)` | Pull open S-Pen `RedlineNote` pins filtered by category (`Spacing`, `Radius`, `Color`, etc.) |
+| **Write (Tool)** | `studio_patch_css(base_rev, css_patch)` | Validates rules via `lightningcss` first; rejects invalid syntax with line/col diagnostics before touching the canvas |
+| **Write (Tool)** | `studio_upsert_node(base_rev, node_spec)` | Creates/updates a frame, shape, text, or SVG icon node inside `slotmap` and re-runs `taffy` |
+| **Write (Tool)** | `studio_add_annotation(base_rev, bounds, category, note)` | Lets OpenCode drop feedback pins onto your tablet canvas (e.g., *"Confirm if this gap should be 12dp or 16dp"*) |
+| **Write (Tool)** | `studio_resolve_annotation(base_rev, pin_number, summary)` | Marks a tablet redline pin resolved once OpenCode patches your Compose/QML/Godot/Web code |
+| **Write (Tool)** | `studio_export_bundle(target_stack)` | Triggers a clean Handoff Bundle snapshot and returns exact output paths |
+
+#### Conflict Safety: Why `base_rev` Matters
+
+Imagine you tweak a button radius with the S-Pen at the exact same moment OpenCode finishes a refactor and calls `studio_patch_css`. Without a guard, whoever writes last wipes out the other's work.
+
+* **Optimistic Revision Check:** Every Rust scene mutation increments a monotonic `revision: u64`. Every MCP write tool must pass `base_rev`. If it doesn't match the tablet's current revision, `studio-mcp` returns the fresh `diff.json` instead of clobbering your work.
+* **1-Tap Undo + Review Banner:** When an accepted MCP write arrives on your Galaxy Tab, it wraps the whole batch in **one `HistoryEntry`** on Rust's undo stack and displays a non-blocking banner: **`⚡ OpenCode updated 3 CSS tokens & 1 Frame · [Inspect Diff] [Undo]`**. You always stay the final editor.
+* **Offline Fallback:** If your PC isn't running or ADB isn't connected, the exact same `.vui` + `.opencode/ui_bridge/` folder model works seamlessly over Syncthing or local file export—MCP simply accelerates the loop when connected.
+
+---
+
+### 6. Minimal Additions to Your Locked Directory Layout
+
+This entire UI, saving, and MCP design slots cleanly into your existing v0.2.0 layout without violating any Rust/Kotlin boundary rules:
+
+* **Rust (`engine/src/`):**
+* `storage.rs` — `.vui` ZIP packing/unpacking, atomic recovery writes, `schema_version` migrations, and `history/` checkpoint rotation (keeps serialization tests inside `cargo test`).
+* Add `revision: u64`, `base_rev` validation, and `resolved: bool` on `RedlineNote` inside `scene.rs` / `opencode_bridge.rs`.
+
+
+* **Android (`app/src/main/java/com/studio/designer/`):**
+* `editor/CssSymbolBar.kt` — Touch-friendly CSS accessory bar (`SymbolInputView`) + inline swatch/unit scrubbers wired to `CssSheetEditor.kt`.
+* `ui/ModeSwitcher.kt` — Compact top pill (`Vector | Layout | Code | Audit | Export`) + Isolation Mode breadcrumb bar.
+* `storage/ProjectDocumentManager.kt` — Debounced Live Document working copy, `onPause()` atomic save hook, and read-only Version History browser.
+* `opencode/McpLiveEndpoint.kt` — Optional lightweight HTTP listener inside `LocalBridgeClient.kt` (localhost via `adb reverse` or LAN IP with pairing token) + `OpenCodeBridgeDrawer.kt` status badge (`⚡ MCP Connected · rev 42`).
+
+
+* **Host Companion (`tools/studio-mcp/`):**
+* Lightweight local MCP server bridging `opencode.jsonc` (`mcp.servers`) directly to `.opencode/ui_bridge/` and/or `TABLET_URL` (zero Android runtime bloat).
+
+
+
+---
+
+Since we have **Architecture**, **Library Setup**, **Future-Proofing**, **ADB/GitHub OTA Updating**, and now **UI / CSS / Saving / MCP Interop** all locked down—would you like to scaffold the starter **`.vui` + `opencode_bridge` Rust contracts (`uniffi_types.rs` / `scene.rs`)** next, or generate the **`tools/studio-mcp/` OpenCode MCP server** blueprint first?

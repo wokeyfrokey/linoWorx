@@ -1,0 +1,272 @@
+Here is the complete set of drop-in guardrail files from our previous step—the **16 KB page-alignment config**, the **Konsist architecture test**, **`AGENTS.md`**, the **PR template**, and the **5 short ADRs**. Each section explains *why* the piece is built that way before giving you the file to paste straight into your repo.
+
+---
+
+### 1. Native Binary Safety: 16 KB Page Alignment
+
+Think of Android's memory manager as handing RAM out in fixed-size boxes called **pages**. Older Android devices used 4 KB boxes; newer 64-bit devices can use 16 KB boxes. Starting **February 1, 2027**, Google Play blocks app updates whose native `.so` libraries don't support 16 KB page sizes—and fixing it requires alignment at **two separate steps**:
+
+1. **ELF alignment (linker stage):** Rust's linker must align the sections inside `libstudio_engine.so` to 16 KB (`16384` bytes, or `2**14`).
+2. **ZIP alignment (Gradle packaging stage):** Android Gradle Plugin (**8.5.1 or newer**) must pack that `.so` uncompressed on a 16 KB boundary inside the APK/AAB.
+
+**Why put the linker flags in `engine/build.rs` instead of only `.cargo/config.toml`?**
+Cargo respects `.cargo/config.toml` during normal `cargo-ndk` runs, *unless* a build wrapper or CI step overrides `RUSTFLAGS`. Printing `cargo:rustc-link-arg` from `engine/build.rs` injects those flags directly into Cargo's compilation call for Android targets, so wrappers generally cannot accidentally drop them.
+
+#### `engine/build.rs`
+
+```rust
+fn main() {
+    let target = std::env::var("TARGET").unwrap_or_default();
+
+    // Ensure libstudio_engine.so segments align to 16 KB memory pages
+    // even when building with NDK r27 (NDK r28+ enables this by default).
+    if target.contains("android") {
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+        println!("cargo:rustc-link-arg=-Wl,-z,common-page-size=16384");
+    }
+
+    // If you later switch from pure proc-macros (#[uniffi::export]) to a .udl file,
+    // call uniffi::generate_scaffolding("src/studio_engine.udl").unwrap(); here.
+}
+
+```
+
+#### `app/build.gradle.kts` (16 KB packaging snippet)
+
+```kotlin
+android {
+    // Recommend bumping from 27.2.12479018 to an NDK r28+ release when ready;
+    // with the build.rs flags above, r27 also emits 16 KB-aligned ELF segments.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+```
+
+**Verify locally after building the APK:**
+
+```bash
+zipalign -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk
+
+```
+
+*(You can also run Google's `check_elf_alignment.sh` script against the built APK in CI to verify every `.so` inside `lib/arm64-v8a/`—including transitive libraries like `jna`.)*
+
+---
+
+### 2. Automated Kotlin Guardrails (`Konsist` `0.18.1`)
+
+Prose rules fade as teams grow; unit tests catch drift in seconds. **Konsist** parses your Kotlin files using an embedded Kotlin compiler inside a normal JUnit test, letting you test package boundaries just like you test business logic.
+
+Two subtle Konsist rules worth knowing up front so you don't get surprised:
+
+1. **`assertArchitecture` only tracks declared internal `Layer` packages**—it ignores third-party imports like `uniffi.*`. Pairing it with a plain `.files.withPackage(...)` import check catches external FFI leaks inside `ui/`.
+2. **Every declared `Layer` needs at least one file**, or Konsist throws `KoPreconditionFailedException` (so add this test once your initial packages contain placeholder files). Also note that `assertArchitecture` inspects **`import` directives only** (fully qualified references without an `import` won't trigger it), and passing `strict = true` to `assertFalse` prevents a misspelled package name from silently passing against zero files.
+
+#### `app/build.gradle.kts` (test dependency)
+
+(Konsist `0.18.1` requires Java 17 and `kotlin-stdlib` `2.0.21+`, matching your JDK 17 baseline.)
+
+```kotlin
+dependencies {
+    testImplementation("com.lemonappdev:konsist:0.18.1")
+}
+
+```
+
+#### `app/src/test/java/com/studio/designer/ArchitectureTest.kt`
+
+```kotlin
+package com.studio.designer
+
+import com.lemonappdev.konsist.api.Konsist
+import com.lemonappdev.konsist.api.architecture.KoArchitectureCreator.assertArchitecture
+import com.lemonappdev.konsist.api.architecture.Layer
+import org.junit.Test
+
+class ArchitectureTest {
+
+    companion object {
+        // Reusing the parsed scope across tests keeps JUnit execution fast.
+        private val prodScope = Konsist.scopeFromProduction()
+    }
+
+    @Test
+    fun `layer dependencies respect shell boundaries`() {
+        prodScope.assertArchitecture {
+            val ui = Layer("UI", "com.studio.designer.ui..")
+            val state = Layer("State", "com.studio.designer.state..")
+            val bridge = Layer("Bridge", "com.studio.designer.bridge..")
+            val canvas = Layer("Canvas", "com.studio.designer.canvas..")
+            val editor = Layer("Editor", "com.studio.designer.editor..")
+
+            // UI panels talk to ViewModel/state, not directly to generated UniFFI bindings.
+            ui.doesNotDependOn(bridge)
+            // Editor and canvas rendering stay decoupled from raw FFI plumbing.
+            editor.doesNotDependOn(bridge)
+            canvas.doesNotDependOn(bridge)
+            // Bridge is generated glue and must remain a leaf layer.
+            bridge.dependsOnNothing()
+            // ViewModel coordinates state across UI, canvas, editor, and bridge.
+            state.dependsOn(bridge)
+        }
+    }
+
+    @Test
+    fun `ui layer does not import uniffi directly`() {
+        prodScope.files
+            .withPackage("com.studio.designer.ui..")
+            .assertFalse(strict = true) { file ->
+                file.imports.any { imp -> imp.name.startsWith("uniffi.") }
+            }
+    }
+}
+
+```
+
+*(Once `opencode/` and `storage/` have files, add matching `Layer` entries and restrict `bridge` imports to `state` / approved adapters only.)*
+
+---
+
+### 3. AI & Human Maintainer Guide (`AGENTS.md`)
+
+Because both human contributors and OpenCode itself will read and patch this repository, `AGENTS.md` puts your architecture boundaries, build commands, and safety invariants in one short root-level file that's easy to scan before editing.
+
+```markdown
+# AGENTS.md — Vector & UI Design Studio
+
+## Architecture & Source of Truth
+- `engine/` (`studio_engine`, headless Rust): Owns scene graph (`slotmap`), undo/redo, Flexbox/Grid layout (`taffy`), CSS parsing/tokens (`lightningcss`), Bézier math & width-spline envelopes (`kurbo`), SVG I/O (`usvg`), R-tree hit-testing (`rstar`), and OpenCode diff/bundle generation (`opencode_bridge.rs`).
+- `app/` (`com.studio.designer`, Kotlin / Jetpack Compose): Owns `android.graphics.Canvas` rendering, 90Hz S-Pen front-buffer previews (`CanvasFrontBufferedRenderer`), gesture/palm rejection, `sora-editor`, `.vui` file I/O, onboarding state, and OpenCode transport.
+- Target device: Samsung Galaxy Tab S10 FE+ (`arm64-v8a`, 13.1", 90Hz, non-Bluetooth S Pen with `BUTTON_STYLUS_PRIMARY`).
+
+## Hard Layer Boundaries
+- Do NOT add `skia-safe` to `engine/Cargo.toml`.
+- Do NOT use raw pointers or `Rc<RefCell<T>>` in `engine/src/scene.rs`.
+- Do NOT leak external crate types (`slotmap::NodeKey`, `taffy::NodeId`, `kurbo::BezPath`, `lightningcss` AST) outside their owning adapter module or across UniFFI.
+- Do NOT mutate the document hierarchy, compute Flex/Grid layout, parse CSS with regex, or run curve-clipping math in Kotlin.
+- Do NOT block the main thread on Rust FFI during `ACTION_HOVER_MOVE`.
+- Do NOT manually edit `app/src/main/java/com/studio/designer/bridge/EngineBindings.kt`.
+- Never allow a Rust panic (`.unwrap()` / `.expect()`) to cross the `#[uniffi::export]` boundary; return typed `EngineError` values.
+
+## Independent Versions (Never Collapse Into One Number)
+1. App release: `versionName` / `versionCode` in `app/build.gradle.kts` / CI.
+2. Engine API contract: `engine_api_version` returned by `get_engine_info()`.
+3. Document format: `schema_version` & `min_supported_version` in `engine/src/scene.rs`.
+4. OpenCode / MCP protocol: `manifest.json` & `tools/studio-mcp/`.
+5. Onboarding state: `onboardingVersion` in `OnboardingState.kt` (`DataStore`).
+
+## Determinism & Migration Rules
+- Sort JSON keys (`BTreeMap`) and normalize floats to 2 decimal places in `opencode_bridge.rs`.
+- Preserve unknown JSON fields via `#[serde(default)]` + `#[serde(flatten)] pub extra: BTreeMap<String, serde_json::Value>`.
+- Any serialized `Node` or `.vui` change requires bumping `schema_version`, adding a migration step, and committing a frozen fixture under `engine/tests/fixtures/`.
+- Keep dependency upgrades in isolated PRs separate from feature work.
+
+## Standard Commands
+- Rust check & tests: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+- Build `.so` + regenerate UniFFI bindings: `bash scripts/build-android.sh`
+- Kotlin unit & Konsist tests: `./gradlew testDebugUnitTest`
+- Inject UI-only changes to Galaxy Tab: `bash scripts/inject-tab.sh ui`
+- Full Rust + UniFFI + APK injection: `bash scripts/inject-tab.sh full`
+- Check 16 KB alignment: `zipalign -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk`
+
+```
+
+---
+
+### 4. Pull Request Gate (`.github/pull_request_template.md`)
+
+A lightweight checklist turns silent conventions into explicit pre-merge pauses—especially helpful when reviewing AI-generated patches.
+
+```markdown
+## Summary
+- What changed and why?
+
+## Layer & Contract Checks
+- [ ] Respects `AGENTS.md` layer boundaries (no CSS regex, layout math, or curve math in Kotlin; no `skia-safe` or `Rc<RefCell<T>>` in Rust).
+- [ ] No external Rust crate types leaked into `uniffi_types.rs` or `#[uniffi::export]` signatures.
+- [ ] No `.unwrap()` / `.expect()` introduced on fallible FFI paths.
+
+## Regeneration & Schema Safety
+- [ ] If any `#[uniffi::export]` changed: ran `bash scripts/build-android.sh` and committed updated `EngineBindings.kt`.
+- [ ] If serialized `Node` / `.vui` fields changed: bumped `schema_version`, added migration code, and added a frozen fixture in `engine/tests/fixtures/`.
+- [ ] If `opencode_bridge.rs` output changed: updated golden snapshot tests intentionally.
+
+## Verification
+- [ ] `cargo fmt --check` & `cargo clippy --workspace --all-targets -- -D warnings`
+- [ ] `cargo test --workspace`
+- [ ] `./gradlew testDebugUnitTest` (includes Konsist `ArchitectureTest`)
+- [ ] If native code / dependencies changed: verified 16 KB alignment (`zipalign -c -P 16 -v 4 ...`) and kept dependency bumps separate from feature edits.
+- [ ] Tested on Galaxy Tab S10 FE+ (if touching S-Pen, `CanvasFrontBufferedRenderer`, DeX shortcuts, or OTA updater).
+
+```
+
+---
+
+### 5. Five Short Architecture Decision Records (`docs/adr/`)
+
+ADRs prevent future contributors (and future-you) from accidentally re-introducing an approach you already ruled out for solid reasons. Keep them short, dated, and **immutable**—if a decision ever changes, write a *new* ADR that supersedes the old one rather than overwriting history.
+
+#### `docs/adr/0001-no-skia-safe-in-rust.md`
+
+```markdown
+# ADR 0001: Render via Android Canvas Instead of Linking `skia-safe`
+- **Status:** Accepted (2026-12)
+- **Context:** The studio needs crisp, hardware-accelerated 2D rendering on Galaxy Tab S10 FE+ (`arm64-v8a`) with small APKs and fast Rust compile loops.
+- **Decision:** Keep `engine/` headless and emit a flat `Vec<DrawCommand>` painted onto Android's built-in Skia-backed `android.graphics.Canvas`.
+- **Consequences:** Smaller `.so` size, faster NDK builds, and renderer-agnostic Rust core (portable to iOS Metal or Web Canvas later), at the cost of verifying visual parity across platform renderers if new ports are added.
+
+```
+
+#### `docs/adr/0002-flat-slotmap-arena.md`
+
+```markdown
+# ADR 0002: Flat `slotmap` Scene Graph Instead of `Rc<RefCell<T>>`
+- **Status:** Accepted (2026-12)
+- **Context:** Mutable parent/child trees with undo/redo, spatial indexing (`rstar`), and layout mapping (`taffy`) easily cause borrow-checker runtime panics or reference cycles with `Rc<RefCell<T>>`.
+- **Decision:** Store all nodes in `slotmap::SlotMap<NodeKey, Node>` and export opaque `u64` handles (`NodeKey::data().as_ffi()`) across UniFFI.
+- **Consequences:** Predictable ownership, clean JSON snapshotting, and safer FFI handles; hierarchy changes must go strictly through `engine/src/scene.rs`.
+
+```
+
+#### `docs/adr/0003-offline-first-opencode-bridge.md`
+
+```markdown
+# ADR 0003: Host-Side OpenCode / MCP Bridge With Offline Bundle Fallback
+- **Status:** Accepted (2026-12)
+- **Context:** Running LLMs or heavy multimodal inference directly on the tablet competes with 90Hz rendering, drains battery, and ties the editor to specific model tooling.
+- **Decision:** Run OpenCode and `tools/studio-mcp/` on the host PC, communicating via `.opencode/ui_bridge/` bundles (Syncthing / SAF / `adb reverse` / optional LAN HTTP).
+- **Consequences:** Tablet stays lightweight and works fully offline; live MCP calls require a running host bridge or ADB/LAN link.
+
+```
+
+#### `docs/adr/0004-optimistic-base-rev-conflicts.md`
+
+```markdown
+# ADR 0004: Optimistic `base_rev` Concurrency & Atomic Undo Batches
+- **Status:** Accepted (2026-12)
+- **Context:** S-Pen edits on glass and MCP write calls from OpenCode can arrive near-simultaneously, risking silent lost updates.
+- **Decision:** Track a monotonic `revision: u64` on every Rust scene mutation, require `base_rev` on external MCP write calls, return `diff.json` on mismatch, and wrap each accepted external batch in one undoable `HistoryEntry`.
+- **Consequences:** Users stay the final editor and can roll back an AI batch in one tap; MCP clients must handle revision-mismatch retries gracefully.
+
+```
+
+#### `docs/adr/0005-separate-version-streams.md`
+
+```markdown
+# ADR 0005: Independent Version Numbers Across App, Engine, Schema, MCP & Onboarding
+- **Status:** Accepted (2026-12)
+- **Context:** Tying every component to one global version integer forces unnecessary user file migrations or Day-1 onboarding resets on minor app/protocol tweaks.
+- **Decision:** Version App Release, Engine API (`engine_api_version`), Document Schema (`schema_version`), OpenCode/MCP Protocol, and Onboarding State (`onboardingVersion`) independently.
+- **Consequences:** Slightly more metadata fields to maintain, but safer upgrades and backwards-compatible `.vui` loading across releases.
+
+```
+
+(Note: All `engine/`, `app/`, and `scripts/` file boundaries above align directly with your base specification plus the v0.2.0–v0.3.0 extensions locked in during this session.)
+
+---
+
+Would you like me to draft the **GitHub Actions CI check workflow + `scripts/verify.sh`** (running `cargo fmt`, `clippy`, `cargo test`, UniFFI binding-drift detection, Konsist tests, and `zipalign` 16 KB checks on every PR) next, or jump into writing the **actual Rust starter crate** (`Cargo.toml`, `engine/Cargo.toml`, `uniffi_types.rs`, `scene.rs`, and `opencode_bridge.rs`)?

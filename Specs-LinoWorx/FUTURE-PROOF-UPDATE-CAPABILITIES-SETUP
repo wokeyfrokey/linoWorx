@@ -1,0 +1,109 @@
+To make iterating on your **Samsung Galaxy Tab S10 FE+ (`arm64-v8a`)** fast and frictionless without breaking your architecture, split updates into **three plug-and-play tiers** plus a **one-command ADB injector** and **cable-free self-updater**.
+
+---
+
+### 1. Three-Tier Plug-and-Play Iteration Model
+
+Avoid rebuilding the entire Rust + Android stack on every tweak. Match the update path to what actually changed:
+
+| Tier | What Changed | Injection Method | Typical Speed |
+| --- | --- | --- | --- |
+| **Tier 1: Live Data / UI Specs** | `spec.css`, `scene.json`, SVGs, screenshots | `adb push` or `LocalBridgeClient.kt` (via `adb reverse`) into watched bridge folder | **< 1 sec** (no APK install) |
+| **Tier 2: Compose Shell / UI** | `ui/`, `canvas/`, `editor/`, `opencode/` Kotlin files | `./gradlew :app:installDebug` (skips `cargo-ndk` completely) | **3–8 sec** |
+| **Tier 3: Rust Core / UniFFI** | `engine/src/*.rs` (`taffy`, `lightningcss`, `kurbo`, `opencode_bridge`) | `cargo-ndk` (`dev-opt` profile) → conditional `uniffi-bindgen` → `adb install -r` | **10–25 sec** |
+
+---
+
+### 2. Fast Rust Iteration Profile (`Cargo.toml`)
+
+Standard `--debug` builds can feel sluggish for 90Hz `kurbo` Bézier math, while `--release` is too slow for rapid iteration. Add a dedicated `dev-opt` profile to the workspace root `Cargo.toml`:
+
+```toml
+[profile.dev-opt]
+inherits = "dev"
+opt-level = 2          # Fast enough for 90Hz S-Pen math
+debug = false          # Smaller .so, faster link & ADB push
+lto = false            # Skips slow link-time optimization
+codegen-units = 16     # Parallel compilation
+
+```
+
+And lock the Android build to your tablet's single ABI in `app/build.gradle.kts` so APKs stay tiny and install in ~1–2 seconds:
+
+```kotlin
+android {
+    defaultConfig {
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+}
+
+```
+
+---
+
+### 3. One-Command Tablet Injector (`scripts/inject-tab.sh`)
+
+Use this script for plug-and-play USB or **Wireless Debugging** (`adb connect <tab-ip>:<port>`) deployment directly onto the Tab S10 FE+. It preserves app data (`-r`), sets up the reverse tunnel for OpenCode, and relaunches the app automatically.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:-ui}" # "ui" (Kotlin only) | "full" (Rust + UniFFI + Kotlin) | "release"
+
+if [[ "$MODE" == "full" || "$MODE" == "release" ]]; then
+    PROFILE="dev-opt"
+    [[ "$MODE" == "release" ]] && PROFILE="release"
+
+    cargo ndk -t arm64-v8a -o app/src/main/jniLibs build \
+        --profile "$PROFILE" --package studio_engine
+
+    # Regenerate UniFFI bindings
+    cargo run --package studio_engine --features uniffi/cli --bin uniffi-bindgen -- \
+        generate --library app/src/main/jniLibs/arm64-v8a/libstudio_engine.so \
+        --language kotlin \
+        --out-dir app/src/main/java/com/studio/designer/bridge
+fi
+
+# Build & hot-inject APK onto Galaxy Tab S10 FE+ without wiping local data
+./gradlew :app:assembleDebug
+adb install -r -d app/build/outputs/apk/debug/app-debug.apk
+
+# Forward local OpenCode bridge port over USB (zero Wi-Fi/firewall config)
+adb reverse tcp:8765 tcp:8765
+
+# Relaunch directly into the studio
+adb shell am start -n com.studio.designer/.MainActivity
+
+```
+
+* **Daily Kotlin/UI loop:** `bash scripts/inject-tab.sh ui`
+* **Rust/UniFFI change:** `bash scripts/inject-tab.sh full`
+* **Final optimized build:** `bash scripts/inject-tab.sh release`
+
+---
+
+### 4. Cable-Free Self-Updating (Future-Proof Sideloading)
+
+When you are working away from your PC (e.g., sketching on the couch with the S-Pen), you can still push updates over LAN or a private release URL without touching USB:
+
+* **Pinned Signing Key (`studio-dev.keystore`):** Configure a single persistent keystore in `app/build.gradle.kts` for both debug and release builds. This prevents `INSTALL_FAILED_UPDATE_INCOMPATIBLE` errors and guarantees your saved documents and `.opencode/ui_bridge/` bundles survive every update.
+* **Lightweight `AppUpdater.kt` (Optional Module):**
+1. Fetches a tiny `version.json` (`{ "versionCode": 4, "apkUrl": "http://<host-lan-ip>:8765/latest.apk", "sha256": "..." }`) from your host OpenCode bridge server.
+2. Verifies the SHA-256 hash and downloads the `arm64-v8a` APK to `cacheDir`.
+3. Fires Android's native `PackageInstaller` intent (`ACTION_INSTALL_PACKAGE` with `REQUEST_INSTALL_PACKAGES` permission) for a 1-tap in-place update on the tablet.
+
+
+
+---
+
+### 5. Data-Safe Storage Boundary
+
+Keep all user work **outside** the APK's ephemeral cache so aggressive injections never wipe active designs:
+
+* **Live Bridge Folder:** Store imported screenshots, `scene.json`, `spec.css`, and exported Handoff Bundles in a SAF-selected shared folder (e.g., `Documents/VectorUIStudio/opencode_bridge/`) synced via Syncthing or `adb push`/`pull`.
+
+
+* **Auto-Restore on Relaunch:** Have `StudioViewModel.kt` persist the last active bundle path in `DataStore` so every `inject-tab.sh` relaunch drops you right back into the exact canvas and screenshot underlay you were editing.
