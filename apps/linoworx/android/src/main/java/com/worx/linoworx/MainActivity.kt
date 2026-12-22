@@ -1,11 +1,627 @@
 package com.worx.linoworx
 
+import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.worx.contracts.ColorSpaceDto
+import com.worx.contracts.DeviceCapabilityProfile
+import com.worx.contracts.Handedness
+import com.worx.contracts.StudioMode
+import com.worx.devtools.DevToolsDrawer
+import com.worx.editor.CssEditorHandle
+import com.worx.editor.CssSheetEditor
+import com.worx.editor.CssSymbolBar
+import com.worx.input.DexShortcutRouter
+import com.worx.input.ModifierPuck
+import com.worx.input.ShortcutCommand
+import com.worx.linoworx.state.LinoWorxUiState
+import com.worx.linoworx.state.LinoWorxViewModel
+import com.worx.linoworx.state.createDefaultEngineGateway
+import com.worx.onboarding.ContextualTipHost
+import com.worx.onboarding.FirstRunSetupSheet
+import com.worx.onboarding.OnboardingRepository
+import com.worx.onboarding.PLAYGROUND_ASSET_NAME
+import com.worx.onboarding.PlaygroundQuestHud
+import com.worx.onboarding.copyPlaygroundToScratch
+import com.worx.onboarding.onboardingDataStore
+import com.worx.opencode.OpenCodeBridgeDrawer
+import com.worx.render.DeviceCapabilityProfiler
+import com.worx.render.FrameRateCoordinator
+import com.worx.render.StudioCanvasView
+import com.worx.storage.OpenDocIntentContract
+import com.worx.storage.ProjectDocumentManager
+import com.worx.ui.components.AssetShelfDrawer
+import com.worx.ui.components.CommandPalette
+import com.worx.ui.components.FloatingToolbar
+import com.worx.ui.components.HistoryDrawer
+import com.worx.ui.components.InspectorDrawer
+import com.worx.ui.components.IsolationBreadcrumbChip
+import com.worx.ui.components.LayerTreePanel
+import com.worx.ui.components.ModeSwitcher
+import com.worx.ui.components.PreviousModeReturnPill
+import com.worx.ui.components.buildDefaultCommands
+import com.worx.ui.scaffold.StudioScaffold
+import com.worx.ui.theme.WorxGlassSurface
+import com.worx.ui.theme.WorxTheme
+import com.worx.ui.theme.WorxTokens
+import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.launch
+import java.io.File
 
-/** Wave 3 placeholder entry point for `com.worx.linoworx`. */
+/**
+ * Edge-to-edge host activity for `com.worx.linoworx`.
+ *
+ * Strictly delegates all engine calls through [LinoWorxViewModel] and contains zero direct
+ * `uniffi.*` or `com.worx.linoworx.bridge.*` imports.
+ */
 class MainActivity : ComponentActivity() {
+
+    private lateinit var capabilityProfile: DeviceCapabilityProfile
+    private lateinit var frameRateCoordinator: FrameRateCoordinator
+    private lateinit var viewModel: LinoWorxViewModel
+    private lateinit var onboardingRepository: OnboardingRepository
+
+    private val shortcutRouter = DexShortcutRouter()
+    private val documentManager = ProjectDocumentManager()
+    private var canvasViewRef: StudioCanvasView? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        capabilityProfile = DeviceCapabilityProfiler.profile(this)
+        // DISPLAY_P3 opt-in strictly gated on runtime hardware capability.
+        DeviceCapabilityProfiler.applyWindowColorMode(window, capabilityProfile)
+
+        frameRateCoordinator = FrameRateCoordinator.fromContext(
+            context = this,
+            profile = capabilityProfile,
+            onEffectiveQualityChanged = { quality ->
+                if (::viewModel.isInitialized) {
+                    viewModel.updateThermalHeadroom(frameRateCoordinator.lastThermalHeadroom)
+                    canvasViewRef?.effectQuality = quality
+                }
+            },
+        )
+
+        val gateway = createDefaultEngineGateway { error ->
+            if (::viewModel.isInitialized) {
+                viewModel.recordEngineError(error)
+            }
+        }
+
+        viewModel = LinoWorxViewModel(
+            engine = gateway,
+            frameRateCoordinator = frameRateCoordinator,
+            onAbortLiveGesture = {
+                canvasViewRef?.invalidate()
+            },
+        )
+        viewModel.setColorSpace(
+            if (capabilityProfile.supportsWideColorP3) ColorSpaceDto.DISPLAY_P3 else ColorSpaceDto.SRGB,
+        )
+
+        onboardingRepository = OnboardingRepository(onboardingDataStore)
+        handleIncomingIntent(intent)
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsState()
+            val persistedOnboarding by onboardingRepository.stateFlow.collectAsState(initial = uiState.onboardingState)
+            val scope = rememberCoroutineScope()
+
+            LaunchedEffect(persistedOnboarding) {
+                viewModel.updateOnboardingState { persistedOnboarding }
+            }
+
+            WorxTheme {
+                LinoWorxStudioHost(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    capabilityProfile = capabilityProfile,
+                    frameRateCoordinator = frameRateCoordinator,
+                    onCanvasCreated = { canvas -> canvasViewRef = canvas },
+                    onSaveFirstRun = {
+                        scope.launch {
+                            val current = viewModel.uiState.value.onboardingState
+                            onboardingRepository.markFirstRunCompleted(
+                                preset = current.preset,
+                                handedness = current.handedness,
+                                targetStack = current.defaultTargetStack,
+                            )
+                            viewModel.completeFirstRun()
+                        }
+                    },
+                    onOpenPlayground = {
+                        runCatching {
+                            val scratch = copyPlaygroundToScratch(
+                                assetStreamProvider = { assets.open(PLAYGROUND_ASSET_NAME) },
+                                cacheDir = cacheDir,
+                            )
+                            viewModel.loadWorx(scratch.absolutePath)
+                            viewModel.setShowPlaygroundHud(true)
+                        }
+                    },
+                    onQuestCompleted = { quest ->
+                        viewModel.markQuestCompleted(quest)
+                        scope.launch { onboardingRepository.markQuestCompleted(quest) }
+                    },
+                    onDismissTip = { tipKey ->
+                        viewModel.dismissTip(tipKey)
+                        scope.launch { onboardingRepository.markTipSeen(tipKey) }
+                    },
+                    onDisableTips = {
+                        viewModel.disableTips()
+                        scope.launch { onboardingRepository.setTipsEnabled(false) }
+                    },
+                )
+            }
+        }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val request = OpenDocIntentContract.parseIntent(intent) ?: return
+        viewModel.loadWorx(request.documentUri)
+        request.focusNodeId?.let { nodeId ->
+            viewModel.selectNode(nodeId)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isEditorFocused = if (::viewModel.isInitialized) {
+            viewModel.uiState.value.isEditorFocused
+        } else {
+            false
+        }
+        val command = shortcutRouter.handleKeyEvent(event, isEditorFocused = isEditorFocused)
+        if (command != null && ::viewModel.isInitialized) {
+            executeShortcut(command)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun executeShortcut(command: ShortcutCommand) {
+        when (command) {
+            is ShortcutCommand.SwitchMode -> viewModel.switchMode(command.mode)
+            is ShortcutCommand.SelectTool -> viewModel.selectTool(command.tool, command.targetMode)
+            ShortcutCommand.Undo -> viewModel.undo()
+            ShortcutCommand.Redo -> viewModel.redo()
+            ShortcutCommand.ExportBundle -> viewModel.exportOpenCodeBundle()
+            ShortcutCommand.OpenCommandPalette -> viewModel.setCommandPaletteVisible(true)
+            ShortcutCommand.TogglePresentStrip -> viewModel.toggleZenMode()
+            ShortcutCommand.Group -> Unit
+            ShortcutCommand.Duplicate -> Unit
+            ShortcutCommand.Escape -> when {
+                viewModel.uiState.value.isCommandPaletteVisible -> viewModel.setCommandPaletteVisible(false)
+                viewModel.uiState.value.isolationRootId != null -> viewModel.exitIsolation()
+                viewModel.uiState.value.isDevToolsOpen -> viewModel.setDevToolsOpen(false)
+                viewModel.uiState.value.isBridgeDrawerOpen -> viewModel.setBridgeDrawerOpen(false)
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::viewModel.isInitialized) {
+            viewModel.flushCssDebounce()
+            val state = viewModel.uiState.value
+            val docPath = state.activeDocumentPath
+                ?: File(filesDir, "active_session.worx").absolutePath
+            val recoveryFile = documentManager.recoveryFileFor(File(docPath))
+            // Atomic checkpoint recovery via engine save into sibling .worx.recovery path.
+            runCatching {
+                val tmp = File(recoveryFile.parentFile ?: filesDir, "${recoveryFile.name}.tmp")
+                if (viewModel.saveWorx(tmp.absolutePath) && tmp.exists()) {
+                    documentManager.writeRecoveryCopy(File(docPath), tmp.readBytes())
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        canvasViewRef?.onTrimMemory(level)
+    }
+
+    override fun onDestroy() {
+        frameRateCoordinator.release()
+        canvasViewRef?.release()
+        canvasViewRef = null
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun LinoWorxStudioHost(
+    uiState: LinoWorxUiState,
+    viewModel: LinoWorxViewModel,
+    capabilityProfile: DeviceCapabilityProfile,
+    frameRateCoordinator: FrameRateCoordinator,
+    onCanvasCreated: (StudioCanvasView) -> Unit,
+    onSaveFirstRun: () -> Unit,
+    onOpenPlayground: () -> Unit,
+    onQuestCompleted: (com.worx.contracts.PlaygroundQuest) -> Unit,
+    onDismissTip: (String) -> Unit,
+    onDisableTips: () -> Unit,
+) {
+    val hazeState = remember { HazeState() }
+    val cssEditorHandle = remember { CssEditorHandle() }
+    val commands = remember(uiState.iconPacks) {
+        buildDefaultCommands(uiState.iconPacks.flatMap { it.icons })
+    }
+    val hardwareKeyboardConnected = uiState.isEditorFocused
+
+    val inputHandedness = if (uiState.onboardingState.handedness == Handedness.LEFT) {
+        com.worx.input.Handedness.LEFT
+    } else {
+        com.worx.input.Handedness.RIGHT
+    }
+
+    StudioScaffold(
+        activeMode = uiState.activeMode,
+        hazeState = hazeState,
+        handedness = uiState.onboardingState.handedness,
+        thermalHeadroom = uiState.thermalHeadroom,
+        isZenMode = uiState.isZenMode,
+        isRightDrawerOpen = uiState.isRightDrawerOpen,
+        isCssDockExpanded = uiState.isCssDockExpanded,
+        isBridgeDrawerOpen = uiState.isBridgeDrawerOpen,
+        topBar = {
+            WorxGlassSurface(
+                hazeState = hazeState,
+                thermalHeadroom = uiState.thermalHeadroom,
+                shape = RoundedCornerShape(WorxTokens.RADIUS_INNER),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    PreviousModeReturnPill(
+                        previousMode = uiState.previousMode,
+                        onReturn = { viewModel.returnToPreviousMode() },
+                        hazeState = hazeState,
+                        thermalHeadroom = uiState.thermalHeadroom,
+                    )
+                    TextButton(onClick = { viewModel.setCommandPaletteVisible(true) }) {
+                        Text("Palette")
+                    }
+                    TextButton(onClick = { viewModel.setAssetShelfOpen(!uiState.isAssetShelfOpen) }) {
+                        Text("Assets")
+                    }
+                    TextButton(onClick = { viewModel.setHistoryDrawerOpen(!uiState.isHistoryDrawerOpen) }) {
+                        Text("History")
+                    }
+                    TextButton(onClick = { viewModel.setDevToolsOpen(!uiState.isDevToolsOpen) }) {
+                        Text("DevTools")
+                    }
+                }
+            }
+        },
+        modeSwitcher = {
+            ModeSwitcher(
+                activeMode = uiState.activeMode,
+                onModeSelected = { viewModel.switchMode(it) },
+                hazeState = hazeState,
+                thermalHeadroom = uiState.thermalHeadroom,
+            )
+        },
+        breadcrumb = if (uiState.isolationRootId != null) {
+            {
+                IsolationBreadcrumbChip(
+                    path = uiState.isolationBreadcrumb,
+                    onCrumbClick = { },
+                    onExit = { viewModel.exitIsolation() },
+                    hazeState = hazeState,
+                    thermalHeadroom = uiState.thermalHeadroom,
+                )
+            }
+        } else {
+            null
+        },
+        floatingToolbar = {
+            FloatingToolbar(
+                activeMode = uiState.activeMode,
+                activeTool = uiState.activeTool,
+                onToolSelected = { viewModel.selectTool(it) },
+                handedness = uiState.onboardingState.handedness,
+                isDrawingActive = uiState.isDrawingActive,
+                hazeState = hazeState,
+                thermalHeadroom = uiState.thermalHeadroom,
+            )
+        },
+        rightDrawerContent = {
+            InspectorDrawer(
+                activeTab = uiState.activeDrawerTab,
+                onTabSelected = { viewModel.setActiveDrawerTab(it) },
+                activeMode = uiState.activeMode,
+                summary = uiState.toInspectorSummary(),
+                onJumpToCssClass = { cssClass ->
+                    viewModel.setCssDockExpanded(true)
+                    cssEditorHandle.jumpToCssClass(cssClass)
+                },
+                onTokenClick = { token -> viewModel.inspectTokenBlastRadius(token) },
+                onBooleanOp = { op -> viewModel.applyBooleanOp(op) },
+                onUnderlayOpacityChange = { opacity -> viewModel.setUnderlayOpacity(opacity) },
+                onExportBundle = { viewModel.exportOpenCodeBundle() },
+                onToggleReadyForOpenCode = { ready -> viewModel.setReadyForOpenCode(ready) },
+                layersContent = {
+                    LayerTreePanel(
+                        rows = uiState.layerRows,
+                        selectedNodeIds = uiState.selectedNodeIds,
+                        activeMode = uiState.activeMode,
+                        onSelectNode = { id -> viewModel.selectNode(id) },
+                        onToggleExpand = { },
+                        onToggleVisible = { _, _ -> },
+                        onToggleLocked = { _, _ -> },
+                        onReorder = { _, _ -> },
+                    )
+                },
+                bridgeContent = {
+                    OpenCodeBridgeDrawer(
+                        connectionStatus = uiState.bridgeStatus,
+                        currentRevision = uiState.revision,
+                        selectedStack = uiState.selectedTargetStack,
+                        diffPreview = uiState.diffPreview,
+                        handoffPromptPreview = uiState.handoffPromptPreview,
+                        reviewBanner = uiState.mcpReviewBanner,
+                        onStackSelected = { stack -> viewModel.setTargetStack(stack) },
+                        onExportBundle = { viewModel.exportOpenCodeBundle() },
+                        onInspectDiff = { viewModel.setBridgeDrawerOpen(true) },
+                        onUndoMcpBatch = {
+                            viewModel.undo()
+                            viewModel.dismissMcpBanner()
+                        },
+                        onOpenDevTools = { viewModel.setDevToolsOpen(true) },
+                    )
+                },
+            )
+        },
+        cssEditorContent = { _ ->
+            Column(modifier = Modifier.fillMaxSize()) {
+                CssSheetEditor(
+                    text = uiState.cssText,
+                    onTextChanged = { viewModel.onCssTextChanged(it) },
+                    handle = cssEditorHandle,
+                    diagnostics = uiState.cssDiagnostics,
+                    selectedCssClass = uiState.selectedCssClass,
+                    tokenBlastRadius = uiState.tokenBlastRadius,
+                    onFocusChanged = { focused -> viewModel.setEditorFocused(focused) },
+                    modifier = Modifier.weight(1f),
+                )
+                CssSymbolBar(
+                    onInsertText = { text, offset -> cssEditorHandle.insertText(text, offset) },
+                    onMoveCursor = { delta -> cssEditorHandle.moveCursor(delta) },
+                    onUndo = { cssEditorHandle.undo() },
+                    onRedo = { cssEditorHandle.redo() },
+                )
+            }
+        },
+        bridgeDrawerContent = {
+            OpenCodeBridgeDrawer(
+                connectionStatus = uiState.bridgeStatus,
+                currentRevision = uiState.revision,
+                selectedStack = uiState.selectedTargetStack,
+                diffPreview = uiState.diffPreview,
+                handoffPromptPreview = uiState.handoffPromptPreview,
+                reviewBanner = uiState.mcpReviewBanner,
+                onStackSelected = { stack -> viewModel.setTargetStack(stack) },
+                onExportBundle = { viewModel.exportOpenCodeBundle() },
+                onInspectDiff = { viewModel.setBridgeDrawerOpen(true) },
+                onUndoMcpBatch = {
+                    viewModel.undo()
+                    viewModel.dismissMcpBanner()
+                },
+                onOpenDevTools = { viewModel.setDevToolsOpen(true) },
+            )
+        },
+        modifierPuck = {
+            ModifierPuck(
+                state = uiState.modifierState,
+                onStateChange = { viewModel.setModifierState(it) },
+                handedness = inputHandedness,
+            )
+        },
+        overlays = {
+            if (uiState.isHistoryDrawerOpen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(top = 72.dp, end = 300.dp),
+                ) {
+                    WorxGlassSurface(
+                        hazeState = hazeState,
+                        thermalHeadroom = uiState.thermalHeadroom,
+                        shape = RoundedCornerShape(WorxTokens.RADIUS_SHELL),
+                    ) {
+                        HistoryDrawer(
+                            entries = uiState.historyRows,
+                            snapshots = uiState.snapshots,
+                            onScrubTo = { targetId -> viewModel.scrubHistory(targetId) },
+                            onCycleFuture = { viewModel.cycleFuture() },
+                            onSaveSnapshot = { },
+                            onRestoreSnapshot = { },
+                        )
+                    }
+                }
+            }
+
+            if (uiState.isAssetShelfOpen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(top = 72.dp, start = 84.dp),
+                ) {
+                    WorxGlassSurface(
+                        hazeState = hazeState,
+                        thermalHeadroom = uiState.thermalHeadroom,
+                        shape = RoundedCornerShape(WorxTokens.RADIUS_SHELL),
+                    ) {
+                        AssetShelfDrawer(
+                            packs = uiState.iconPacks,
+                            onIconSelected = { },
+                            onAssetsDropped = { },
+                            onBrowseFiles = { },
+                            onSaveSelectionAsIcon = { },
+                            onOpenAtlasSlicer = { },
+                        )
+                    }
+                }
+            }
+
+            if (uiState.isDevToolsOpen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp),
+                ) {
+                    DevToolsDrawer(
+                        gitSha = BuildConfig.GIT_SHA,
+                        engineApiVersion = uiState.engineInfo.engineApiVersion,
+                        worxPlatformVer = uiState.engineInfo.worxPlatformVer,
+                        overlayEnabled = uiState.metricsOverlayEnabled,
+                        metrics = uiState.metrics,
+                        errors = uiState.recentErrors,
+                        updateStatusText = uiState.updateStatusText,
+                        onToggleOverlay = { viewModel.setMetricsOverlayEnabled(it) },
+                        onQualityOverrideSelected = { viewModel.setQualityOverride(it) },
+                        onCheckForUpdate = { viewModel.setUpdateStatusText("Check requested") },
+                        onFormatReport = { viewModel.formatDiagnosticReport(BuildConfig.GIT_SHA) },
+                    )
+                }
+            }
+
+            if (uiState.showPlaygroundHud) {
+                PlaygroundQuestHud(
+                    events = viewModel.events,
+                    completedQuests = uiState.onboardingState.completedQuests,
+                    onQuestCompleted = onQuestCompleted,
+                    onCreateBlankFile = { viewModel.setShowPlaygroundHud(false) },
+                    onKeepPlaying = { viewModel.setShowPlaygroundHud(false) },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 84.dp, top = 72.dp),
+                )
+            }
+
+            ContextualTipHost(
+                activeTipKey = uiState.activeTipKey,
+                tipsEnabled = uiState.onboardingState.tipsEnabled,
+                seenTips = uiState.onboardingState.seenTips,
+                hardwareKeyboardConnected = hardwareKeyboardConnected,
+                onDismissTip = onDismissTip,
+                onDisableTips = onDisableTips,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+            )
+
+            CommandPalette(
+                visible = uiState.isCommandPaletteVisible,
+                commands = commands,
+                onCommandSelected = { item ->
+                    viewModel.setCommandPaletteVisible(false)
+                    when {
+                        item.id.startsWith("mode:") -> {
+                            runCatching { StudioMode.valueOf(item.id.removePrefix("mode:")) }
+                                .getOrNull()
+                                ?.let { viewModel.switchMode(it) }
+                        }
+                        item.id == "action:undo" -> viewModel.undo()
+                        item.id == "action:redo" -> viewModel.redo()
+                        item.id == "action:export_bundle" -> viewModel.exportOpenCodeBundle()
+                        item.id == "action:zen_canvas" -> viewModel.toggleZenMode()
+                        item.id == "action:cycle_future" -> viewModel.cycleFuture()
+                    }
+                },
+                onDismiss = { viewModel.setCommandPaletteVisible(false) },
+                hazeState = hazeState,
+                thermalHeadroom = uiState.thermalHeadroom,
+            )
+
+            if (!uiState.onboardingState.firstRunCompleted) {
+                Surface(
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                    ) {
+                        FirstRunSetupSheet(
+                            state = uiState.onboardingState,
+                            onPresetSelected = { viewModel.setPreset(it) },
+                            onHandednessSelected = { viewModel.setHandedness(it) },
+                            onPressureCalibrationChanged = { min, max, curve ->
+                                viewModel.setPressureCalibration(min, max, curve)
+                            },
+                            onTargetStackSelected = { viewModel.setTargetStack(it) },
+                            onLinkBridgeFolder = { },
+                            onStartDesigning = {
+                                onSaveFirstRun()
+                                onOpenPlayground()
+                            },
+                            onSkipSetup = onSaveFirstRun,
+                        )
+                    }
+                }
+            }
+        },
+        canvasContent = {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    StudioCanvasView(context).apply {
+                        setCapabilityProfile(capabilityProfile)
+                        attachFrameRateCoordinator(frameRateCoordinator)
+                        onCanvasCreated(this)
+                    }
+                },
+                update = { view ->
+                    view.submitFrame(
+                        commands = uiState.drawCommands,
+                        camera = uiState.camera,
+                        effectQuality = uiState.effectQuality,
+                        sceneRevision = uiState.revision,
+                    )
+                },
+            )
+        },
+    )
 }

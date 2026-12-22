@@ -37,8 +37,8 @@ const ERROR_RING_CAPACITY: usize = 100;
 
 #[derive(uniffi::Error, thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum FfiEngineError {
-    #[error("{code}: {message}")]
-    Engine { code: String, message: String },
+    #[error("{code}: {detail}")]
+    Engine { code: String, detail: String },
 }
 
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -595,7 +595,7 @@ impl EngineState {
         self.error_ring.push_back(entry.clone());
         FfiEngineError::Engine {
             code: entry.code,
-            message: entry.message,
+            detail: entry.message,
         }
     }
 
@@ -629,7 +629,7 @@ fn now_ms() -> u64 {
 fn lock_error() -> FfiEngineError {
     FfiEngineError::Engine {
         code: "INTERNAL".to_string(),
-        message: "Engine mutex poisoned".to_string(),
+        detail: "Engine mutex poisoned".to_string(),
     }
 }
 

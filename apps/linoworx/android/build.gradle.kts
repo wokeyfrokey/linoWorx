@@ -28,6 +28,34 @@ android {
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 
+    val devKeystoreFile = rootProject.file("worx-suite-dev.keystore")
+        .takeIf { it.exists() }
+        ?: file("worx-suite-dev.keystore").takeIf { it.exists() }
+    val keystorePasswordEnv = System.getenv("KEYSTORE_PASSWORD")
+    val keyAliasEnv = System.getenv("KEY_ALIAS")
+    val keyPasswordEnv = System.getenv("KEY_PASSWORD")
+
+    signingConfigs {
+        if (devKeystoreFile != null &&
+            !keystorePasswordEnv.isNullOrBlank() &&
+            !keyAliasEnv.isNullOrBlank() &&
+            !keyPasswordEnv.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = devKeystoreFile
+                storePassword = keystorePasswordEnv
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+    }
+
     base {
         archivesName.set("linoworx")
     }
@@ -46,6 +74,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -54,6 +83,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation(project(":platform:worx-contracts"))
     implementation(project(":platform:worx-render-android"))
     implementation(project(":platform:worx-input-android"))
@@ -73,6 +103,8 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.coroutines.android)
     implementation(libs.core.ktx)
+    implementation(libs.haze)
+    implementation(libs.datastore.preferences)
     implementation(libs.jna) {
         artifact { type = "aar" }
     }

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "worx-suite": {
+        "type": "local",
+        "command": ["node", "tools/worx-mcp/index.js"],
+        "cwd": ".",
+        "environment": {
+          "BRIDGE_DIR": ".opencode/ui_bridge",
+          "TABLET_URL": "http://127.0.0.1:8765"
+        },
+        "protocol": "auto"
+      }
+    }
+  }
+}
