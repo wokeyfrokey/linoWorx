@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "min_supported_version": 1,
+  "revision": 7,
+  "css_sheet": ":root { --accent: #0A84FF; --surface: #FFFFFF; }\n.card { padding: 16px; gap: 12px; }",
+  "roots": [1],
+  "nodes": [
+    {
+      "id": 1,
+      "parent_id": null,
+      "children_ids": [2, 3],
+      "name": "Home",
+      "expanded": true,
+      "bounds": { "x": 0.0, "y": 0.0, "width": 390.0, "height": 844.0 },
+      "visible": true,
+      "locked": false,
+      "clip_children": true,
+      "is_mask": false,
+      "isolated": false,
+      "opacity": 1.0,
+      "blend_mode": "Normal",
+      "kind": {
+        "type": "Artboard",
+        "display_scale": 1.0,
+        "background_argb": 4294967295,
+        "ready_status": "Ready"
+      },
+      "layout": {
+        "display": "Flex",
+        "flex_direction": "Column"
+      },
+      "resolved_style": {
+        "fill_argb": 4294967295,
+        "opacity": 1.0
+      },
+      "inline_style": {},
+      "css_class": null,
+      "future_artboard_meta": {
+        "bleed_mm": 3,
+        "origin_app": "worx-print"
+      }
+    },
+    {
+      "id": 2,
+      "parent_id": 1,
+      "children_ids": [],
+      "name": "HeroCard",
+      "expanded": true,
+      "bounds": { "x": 16.0, "y": 24.0, "width": 358.0, "height": 120.0 },
+      "visible": true,
+      "locked": false,
+      "clip_children": false,
+      "is_mask": false,
+      "isolated": false,
+      "opacity": 1.0,
+      "blend_mode": "Normal",
+      "kind": {
+        "type": "Frame",
+        "is_slot": false
+      },
+      "layout": {
+        "display": "Flex",
+        "flex_direction": "Column",
+        "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+        "gap_row": 12.0,
+        "gap_col": 0.0
+      },
+      "resolved_style": {
+        "fill_argb": 4278879487,
+        "stroke_width": 0.0,
+        "opacity": 1.0,
+        "corner_radii": [12.0, 12.0, 12.0, 12.0],
+        "token_bindings": {
+          "fill": "--accent"
+        }
+      },
+      "inline_style": {},
+      "css_class": "card",
+      "raster_layer_chunk": "chunks/raster_layer_01.bin",
+      "future_node_flags": ["locked_preview", "passthrough"]
+    },
+    {
+      "id": 3,
+      "parent_id": 1,
+      "children_ids": [],
+      "name": "AccentStroke",
+      "expanded": true,
+      "bounds": { "x": 24.0, "y": 180.0, "width": 160.0, "height": 40.0 },
+      "visible": true,
+      "locked": false,
+      "clip_children": false,
+      "is_mask": false,
+      "isolated": false,
+      "opacity": 0.95,
+      "blend_mode": "Normal",
+      "kind": {
+        "type": "Path",
+        "anchors": [
+          {
+            "x": 24.0,
+            "y": 200.0,
+            "handle_in": null,
+            "handle_out": { "x": 64.0, "y": 180.0 },
+            "anchor_type": "Smooth",
+            "corner_radius": 0.0
+          },
+          {
+            "x": 184.0,
+            "y": 200.0,
+            "handle_in": { "x": 144.0, "y": 220.0 },
+            "handle_out": null,
+            "anchor_type": "Smooth",
+            "corner_radius": 0.0
+          }
+        ],
+        "closed": false,
+        "width_stops": [
+          { "t": 0.0, "left_width": 2.0, "right_width": 2.0 },
+          { "t": 1.0, "left_width": 6.0, "right_width": 4.0 }
+        ],
+        "stroke_cap": "Round",
+        "stroke_join": "Round",
+        "miter_limit": 4.0
+      },
+      "layout": {},
+      "resolved_style": {},
+      "inline_style": {},
+      "css_class": null
+    }
+  ],
+  "flow_connectors": [],
+  "captions": [
+    {
+      "node_id": 1,
+      "title": "Home Screen",
+      "route": "/home",
+      "user_intent": "Entry screen for baseline fixture",
+      "required_states": ["default", "loading"],
+      "notes": "Frozen v1 fixture",
+      "future_caption_tag": "onboarding"
+    }
+  ],
+  "guides": [
+    {
+      "id": 1,
+      "orientation": "Horizontal",
+      "position": 64.0,
+      "artboard_id": 1
+    }
+  ],
+  "future_suite_ext": {
+    "owner_app": "worx-motion",
+    "timeline_fps": 60
+  },
+  "print_profile_id": "icc-pending"
+}
