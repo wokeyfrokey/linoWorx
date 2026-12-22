@@ -7,7 +7,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Automated architecture boundary enforcement across `platform/*` and `apps/linoworx/android`.
+ * Automated architecture boundary enforcement across the `platform` modules and `apps/linoworx/android`.
  */
 class ArchitectureTest {
 
@@ -23,7 +23,7 @@ class ArchitectureTest {
 
     @Test
     fun `bridge package depends on nothing internal`() {
-        val bridgeScope = Konsist.scopeFromDirectory(
+        val bridgeScope = Konsist.scopeFromExternalDirectory(
             mainSourcePath("apps/linoworx/android/src/main/java/com/worx/linoworx/bridge"),
         )
         assertTrue("Expected generated bridge source files", bridgeScope.files.isNotEmpty())
@@ -46,7 +46,7 @@ class ArchitectureTest {
 
         assertTrue("Expected platform/*/src/main/java directories", platformMainDirs.isNotEmpty())
         platformMainDirs.forEach { dir ->
-            val scope = Konsist.scopeFromDirectory(dir.canonicalPath)
+            val scope = Konsist.scopeFromExternalDirectory(dir.canonicalPath)
             assertTrue("Expected Kotlin files in ${dir.path}", scope.files.isNotEmpty())
             scope.files.assertFalse { file ->
                 file.imports.any { imp ->
@@ -60,7 +60,7 @@ class ArchitectureTest {
 
     @Test
     fun `app shell outside state and bridge never imports uniffi or bridge`() {
-        val appScope = Konsist.scopeFromDirectory(
+        val appScope = Konsist.scopeFromExternalDirectory(
             mainSourcePath("apps/linoworx/android/src/main/java"),
         )
         val uiAndHostFiles = appScope.files.filterNot { file ->
@@ -82,7 +82,7 @@ class ArchitectureTest {
 
     @Test
     fun `worx contracts module stays pure Kotlin without android or uniffi imports`() {
-        val contractsScope = Konsist.scopeFromDirectory(
+        val contractsScope = Konsist.scopeFromExternalDirectory(
             mainSourcePath("platform/worx-contracts/src/main/java"),
         )
         assertTrue("Expected contracts files", contractsScope.files.isNotEmpty())

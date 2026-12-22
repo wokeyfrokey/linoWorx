@@ -69,7 +69,7 @@ class LinoWorxViewModelTest {
 
     @Test
     fun `mcp writes queue while stylus is down and apply as review banner on stylus up`() {
-        val fakeEngine = RecordingEngineGateway(initialRevision = 5L)
+        val fakeEngine = RecordingEngineGateway(5L)
         val vm = LinoWorxViewModel(
             engine = fakeEngine,
             coroutineScopeOverride = testScope,
