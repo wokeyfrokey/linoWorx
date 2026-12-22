@@ -1,0 +1,33 @@
+# Build artifacts
+target/
+.gradle/
+**/build/
+local.properties
+captures/
+.cxx/
+
+# Signing keys & secrets (NEVER commit)
+*.keystore
+*.jks
+*.p12
+*.pem
+.env
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+
+# Compiled Android native libs & APKs (regenerated via scripts/build-android.sh)
+apps/*/android/src/main/jniLibs/**/*.so
+*.apk
+*.aab
+
+# Temp / recovery files
+*.recovery
+*.tmp
+*.bak

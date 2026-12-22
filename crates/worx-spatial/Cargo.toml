@@ -1,0 +1,11 @@
+[package]
+name = "worx-spatial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+worx-core.workspace = true
+worx-render-ir.workspace = true
+rstar.workspace = true
+thiserror.workspace = true

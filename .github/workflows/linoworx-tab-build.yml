@@ -1,0 +1,99 @@
+name: Build LinoWorx Tablet APK (arm64-v8a)
+
+on:
+  push:
+    branches: [ main, dev ]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Rust build profile'
+        required: true
+        default: 'dev-opt'
+        type: choice
+        options: [ dev-opt, release ]
+
+jobs:
+  build-tablet-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Rust (reads rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "linoworx-arm64"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run Rust Unit Tests
+        run: cargo test --workspace
+
+      - name: Build liblinoworx_engine.so & Regenerate UniFFI Bindings
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          PROFILE="${{ github.event.inputs.profile || 'dev-opt' }}"
+          bash scripts/build-android.sh linoworx "$PROFILE"
+
+      - name: Decode Persistent Signing Keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > apps/linoworx/android/worx-suite-dev.keystore
+
+      - name: Build Signed arm64-v8a APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          GIT_SHA: ${{ github.sha }}
+        run: ./gradlew :apps:linoworx:android:assembleRelease
+
+      - name: Verify 16 KB Page Alignment
+        run: |
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          "$ZIPALIGN" -c -P 16 -v 4 apps/linoworx/android/build/outputs/apk/release/linoworx-release.apk
+
+      - name: Generate version.json & Checksum
+        run: |
+          APK_PATH="apps/linoworx/android/build/outputs/apk/release/linoworx-release.apk"
+          SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          cat <<EOF > version.json
+          {
+            "versionCode": ${{ github.run_number }},
+            "commitSha": "${{ github.sha }}",
+            "shortSha": "${GITHUB_SHA::7}",
+            "sha256": "$SHA256",
+            "apkName": "linoworx-arm64.apk"
+          }
+          EOF
+          cp "$APK_PATH" linoworx-arm64.apk
+
+      - name: Publish Rolling 'linoworx-dev-latest' Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linoworx-dev-latest
+          name: "LinoWorx Dev Build #${{ github.run_number }} (${{ github.sha }})"
+          prerelease: true
+          make_latest: true
+          files: |
+            linoworx-arm64.apk
+            version.json

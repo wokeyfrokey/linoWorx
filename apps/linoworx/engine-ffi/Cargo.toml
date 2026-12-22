@@ -1,0 +1,36 @@
+[package]
+name = "linoworx_engine_ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "linoworx_engine"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Opt-in only: prevents UniFFI CLI codegen from linking into liblinoworx_engine.so.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+worx-core.workspace = true
+worx-render-ir.workspace = true
+worx-capability.workspace = true
+worx-style.workspace = true
+worx-layout.workspace = true
+worx-vector.workspace = true
+worx-spatial.workspace = true
+worx-archive.workspace = true
+worx-bridge.workspace = true
+uniffi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+uniffi = { version = "0.28", features = ["build"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]

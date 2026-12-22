@@ -1,0 +1,11 @@
+[package]
+name = "worx-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+worx-core.workspace = true
+taffy.workspace = true
+serde.workspace = true
+thiserror.workspace = true

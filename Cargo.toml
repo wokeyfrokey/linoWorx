@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/worx-core",
+    "crates/worx-render-ir",
+    "crates/worx-capability",
+    "crates/worx-style",
+    "crates/worx-layout",
+    "crates/worx-vector",
+    "crates/worx-spatial",
+    "crates/worx-archive",
+    "crates/worx-bridge",
+    "apps/linoworx/engine-ffi",
+]
+
+[workspace.package]
+# worx_platform_ver (independent from app versionName, engine_api_version, container/schema, MCP, onboarding)
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# External pinned dependencies (v0.1.0 baseline)
+uniffi = "0.28"
+slotmap = "1.0"
+taffy = "0.7"
+lightningcss = "1.0.0-alpha.72"
+kurbo = "0.11"
+usvg = "0.45"
+rstar = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Internal Tier 0 crates
+worx-core = { path = "crates/worx-core" }
+worx-render-ir = { path = "crates/worx-render-ir" }
+worx-capability = { path = "crates/worx-capability" }
+worx-style = { path = "crates/worx-style" }
+worx-layout = { path = "crates/worx-layout" }
+worx-vector = { path = "crates/worx-vector" }
+worx-spatial = { path = "crates/worx-spatial" }
+worx-archive = { path = "crates/worx-archive" }
+worx-bridge = { path = "crates/worx-bridge" }
+
+[profile.dev-opt]
+inherits = "dev"
+opt-level = 2
+debug = false
+lto = false
+codegen-units = 16
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

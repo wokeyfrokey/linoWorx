@@ -1,0 +1,63 @@
+name: Verify (Rust, UniFFI Drift, Konsist & 16 KB Alignment)
+
+on:
+  pull_request:
+  push:
+    branches: [ main, dev ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Rust (reads rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "worx-suite-verify"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Rust Format, Clippy & Unit Tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build arm64-v8a .so & Check UniFFI Binding Drift
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          bash scripts/build-android.sh linoworx dev-opt
+          git diff --exit-code apps/linoworx/android/src/main/java/com/worx/linoworx/bridge/ || {
+            echo "::error::Generated UniFFI bindings are out of date. Run 'bash scripts/build-android.sh linoworx dev-opt' and commit the updated bridge/ files."
+            exit 1
+          }
+
+      - name: Run Kotlin Unit Tests & Konsist Architecture Checks
+        run: ./gradlew testDebugUnitTest
+
+      - name: Assemble Debug APK & Verify 16 KB Page Alignment
+        run: |
+          ./gradlew :apps:linoworx:android:assembleDebug
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          "$ZIPALIGN" -c -P 16 -v 4 apps/linoworx/android/build/outputs/apk/debug/linoworx-debug.apk
