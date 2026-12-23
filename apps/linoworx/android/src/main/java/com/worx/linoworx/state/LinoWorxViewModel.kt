@@ -56,11 +56,28 @@ import java.util.ArrayDeque
 private const val MIN_CAMERA_ZOOM = 0.1f
 private const val MAX_CAMERA_ZOOM = 32f
 
+/** Which full-screen surface the shell shows: the project gallery or the canvas studio. */
+enum class StudioScreen {
+    HOME,
+    STUDIO,
+}
+
+/** One `.worx` file entry rendered by the Home gallery grid. */
+data class ProjectSummary(
+    val name: String,
+    val path: String,
+    val lastModifiedMs: Long,
+    val sizeBytes: Long,
+)
+
 /** Stylus strokes with at most this many captured points behave as taps (selection), not ink. */
 private const val STROKE_TAP_MAX_POINTS = 4
 
 /** Lifetime of the action-feedback notice banner. */
 private const val NOTICE_TTL_MS = 4500L
+
+/** Horizontal spacing between stacked artboards in world pixels. */
+private const val ARTBOARD_GAP_PX = 80f
 
 /** Kind-token match mirroring `LayerFilter.REDLINES` semantics (kept local: no ui-kit dep). */
 internal fun isRedlineKindIcon(kindIcon: String): Boolean {
@@ -133,6 +150,8 @@ data class LinoWorxUiState(
     val isUpdateAvailable: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
     val noticeText: String? = null,
+    val screen: StudioScreen = StudioScreen.HOME,
+    val recentProjects: List<ProjectSummary> = emptyList(),
     val activeDocumentPath: String? = null,
     val isDirty: Boolean = false,
 ) {
@@ -158,6 +177,17 @@ data class LinoWorxUiState(
             .ink {
               stroke: #4DA3FF;
               stroke-width: 3px;
+            }
+            .shape {
+              background-color: #3898FF;
+            }
+            .frame {
+              background-color: #1B2029;
+              stroke: #4A5568;
+              stroke-width: 2px;
+            }
+            .text {
+              color: #F3F4F6;
             }
         """.trimIndent()
     }
@@ -190,6 +220,12 @@ class LinoWorxViewModel(
 
     /** Invalidates the running [showNotice] auto-clear job when a newer notice arrives. */
     private var noticeSerial: Int = 0
+
+    /** Saved pristine empty scene (set by [captureBlankTemplate]); enables true "New Project" resets. */
+    private var blankTemplatePath: String? = null
+
+    /** Last projects directory reported by the shell, for post-mutation gallery refreshes. */
+    private var projectsDirPath: String? = null
 
     /** Cached `linoworx-dev-latest` discovery results consumed by [downloadAndStageUpdate]. */
     private var pendingReleaseMeta: String? = null
@@ -506,6 +542,189 @@ class LinoWorxViewModel(
         _uiState.update { it.copy(noticeText = null) }
     }
 
+    // ---------------------------------------------------------------- projects & gallery
+
+    /**
+     * Captures the pristine empty engine scene as a reusable blank template (call once right
+     * after startup, before the user creates anything). Subsequent `createNewProject` calls
+     * load this file instead of mutating the still-populated live scene.
+     */
+    fun captureBlankTemplate(blankPath: String) {
+        engine.applyCssSheet(LinoWorxUiState.DEFAULT_STARTER_CSS)
+        if (engine.saveWorx(blankPath)) {
+            blankTemplatePath = blankPath
+        }
+    }
+
+    /** Creates a fresh document containing one visible artboard and enters the studio. */
+    fun createNewProject(documentPath: String?, widthPx: Float = 1280f, heightPx: Float = 800f): Long? {
+        blankTemplatePath?.let { engine.loadWorx(it) }
+        engine.applyCssSheet(LinoWorxUiState.DEFAULT_STARTER_CSS)
+        // Re-sync before addArtboard so it counts the reset document, not the previous one.
+        refreshSceneState()
+        val artboardId = addArtboard(widthPx, heightPx, recordNotice = false)
+        var clean = false
+        if (documentPath != null && engine.saveWorx(documentPath)) {
+            _uiState.update { it.copy(activeDocumentPath = documentPath, isDirty = false) }
+            clean = true
+        }
+        refreshSceneState()
+        cameraIsUserAdjusted = false
+        fitCameraToContent()
+        selectNode(artboardId)
+        goStudio()
+        showNotice(
+            if (clean) {
+                "New project · Artboard ${widthPx.toInt()}×${heightPx.toInt()}"
+            } else {
+                "New artboard ${widthPx.toInt()}×${heightPx.toInt()} (unsaved)"
+            },
+        )
+        return artboardId
+    }
+
+    /**
+     * Adds another artboard to the live scene, offset right of every existing one so nothing
+     * stacks invisibly. Returns the new node id.
+     */
+    fun addArtboard(widthPx: Float, heightPx: Float, recordNotice: Boolean = true): Long? {
+        val existingArtboards = _uiState.value.layerRows.count { it.kindIcon.equals("artboard", ignoreCase = true) }
+        val x = existingArtboards * (widthPx + ARTBOARD_GAP_PX)
+        val id = engine.createNode(
+            name = "Artboard ${existingArtboards + 1}",
+            kindJson = """{"type":"Artboard","display_scale":1.0,"background_argb":4294967295}""",
+            parentId = null,
+            bounds = RectDto(x, 0f, widthPx, heightPx),
+        )
+        _uiState.update { it.copy(revision = engine.currentRevision(), isDirty = true) }
+        refreshSceneState()
+        selectNode(id)
+        if (recordNotice) {
+            showNotice("Added Artboard ${widthPx.toInt()}×${heightPx.toInt()}")
+        }
+        return id
+    }
+
+    /**
+     * Creates a typed child layer (frame/shape/text) inside the first artboard, bound to a
+     * visible starter class from [LinoWorxUiState.DEFAULT_STARTER_CSS].
+     */
+    fun addLayer(kind: String): Long? {
+        val rows = _uiState.value.layerRows
+        val parentArtboard = rows.firstOrNull { it.kindIcon.equals("artboard", ignoreCase = true) }?.nodeId
+        val siblings = rows.count { it.nodeId != parentArtboard }
+        val offset = 40f + (siblings % 6) * 28f
+        val bounds = RectDto(offset, offset, 200f, 140f)
+        val (name, kindJson, cssClass) = when (kind.lowercase()) {
+            "frame" -> Triple("Frame ${siblings + 1}", """{"type":"Frame","is_slot":false}""", "frame")
+            "text" -> Triple(
+                "Text ${siblings + 1}",
+                """{"type":"Text","text":"Hello LinoWorx","font_size":24.0}""",
+                "text",
+            )
+            else -> Triple(
+                "Shape ${siblings + 1}",
+                """{"type":"Shape","shape_type":"Rectangle","corner_radii":[12.0,12.0,12.0,12.0]}""",
+                "shape",
+            )
+        }
+        val id = engine.createNode(name, kindJson, parentArtboard, bounds)
+        engine.applyMcpBatch(
+            baseRev = engine.currentRevision(),
+            opsJson = """[{"op":"set_css_class","node_id":$id,"css_class":"$cssClass"}]""",
+            label = "Bind .$cssClass class",
+        )
+        _uiState.update { it.copy(revision = engine.currentRevision(), isDirty = true) }
+        refreshSceneState()
+        selectNode(id)
+        showNotice("Added ${name} · tap Undo to remove")
+        return id
+    }
+
+    /** Opens a saved `.worx` document and enters the studio. */
+    fun openProject(path: String): Boolean {
+        val opened = loadWorx(path)
+        if (!opened) {
+            showNotice("Could not open ${File(path).name}")
+        }
+        return opened
+    }
+
+    /** Autosaves the active document (when known) and returns to the Home gallery. */
+    fun goHome() {
+        flushCssDebounce()
+        val state = _uiState.value
+        val path = state.activeDocumentPath
+        if (state.isDirty && path != null && engine.saveWorx(path)) {
+            _uiState.update { it.copy(isDirty = false) }
+        }
+        projectsDirPath?.let { refreshRecentProjects(it) }
+        _uiState.update { it.copy(screen = StudioScreen.HOME) }
+    }
+
+    fun goStudio() {
+        _uiState.update { it.copy(screen = StudioScreen.STUDIO) }
+    }
+
+    /** Rebuilds [LinoWorxUiState.recentProjects] from the projects directory (newest first). */
+    fun refreshRecentProjects(projectsDirPath: String) {
+        this.projectsDirPath = projectsDirPath
+        val entries = File(projectsDirPath)
+            .listFiles { file ->
+                file.isFile && file.extension.equals("worx", ignoreCase = true) &&
+                    !file.name.contains(".recovery") && !file.name.equals("blank_session.worx", ignoreCase = true)
+            }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { ProjectSummary(it.nameWithoutExtension, it.absolutePath, it.lastModified(), it.length()) }
+            .orEmpty()
+        _uiState.update { it.copy(recentProjects = entries) }
+    }
+
+    fun deleteProject(path: String) {
+        val file = File(path)
+        val deleted = file.delete()
+        File("$path.recovery").delete()
+        if (_uiState.value.activeDocumentPath == path) {
+            _uiState.update { it.copy(activeDocumentPath = null) }
+        }
+        showNotice(if (deleted) "Deleted ${file.nameWithoutExtension}" else "Could not delete ${file.name}")
+        projectsDirPath?.let { refreshRecentProjects(it) }
+    }
+
+    fun renameProject(path: String, rawNewName: String) {
+        val clean = rawNewName.trim().replace(Regex("""[\\/:*?"<>|]+"""), "_").ifBlank { "Untitled" }
+        val target = File(File(path).parentFile, "$clean.worx")
+        if (target.exists() || !File(path).renameTo(target)) {
+            showNotice(if (target.exists()) "A project named \"$clean\" already exists" else "Rename failed")
+            return
+        }
+        if (_uiState.value.activeDocumentPath == path) {
+            _uiState.update { it.copy(activeDocumentPath = target.absolutePath) }
+        }
+        File("$path.recovery").renameTo(File("${target.absolutePath}.recovery"))
+        showNotice("Renamed to ${target.nameWithoutExtension}")
+        projectsDirPath?.let { refreshRecentProjects(it) }
+    }
+
+    fun duplicateProject(path: String): String? {
+        val source = File(path)
+        var candidate = File(source.parentFile, "${source.nameWithoutExtension} copy.worx")
+        var counter = 2
+        while (candidate.exists()) {
+            candidate = File(source.parentFile, "${source.nameWithoutExtension} copy $counter.worx")
+            counter += 1
+        }
+        return runCatching {
+            candidate.writeBytes(source.readBytes())
+            projectsDirPath?.let { refreshRecentProjects(it) }
+            showNotice("Duplicated to ${candidate.nameWithoutExtension}")
+            candidate.absolutePath
+        }.getOrElse {
+            showNotice("Duplicate failed: ${it.message}")
+            null
+        }
+    }
+
     /**
      * Commits a finished stylus stroke (world-space points `Triple(x, y, pressure)`) into the
      * engine using the active mode/tool semantics:
@@ -781,7 +1000,9 @@ class LinoWorxViewModel(
     fun loadWorx(sourcePath: String): Boolean {
         val ok = engine.loadWorx(sourcePath)
         if (ok) {
-            _uiState.update { it.copy(activeDocumentPath = sourcePath, isDirty = false) }
+            _uiState.update {
+                it.copy(activeDocumentPath = sourcePath, isDirty = false, screen = StudioScreen.STUDIO)
+            }
             refreshSceneState()
             cameraIsUserAdjusted = false
             fitCameraToContent()

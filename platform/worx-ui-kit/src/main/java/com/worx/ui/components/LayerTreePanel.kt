@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Polyline
@@ -38,9 +39,14 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -140,11 +146,15 @@ fun LayerTreePanel(
     onReorder: (nodeId: Long, targetIndex: Int) -> Unit,
     onDeleteNode: (Long) -> Unit = {},
     onClearRedlines: () -> Unit = {},
+    onAddArtboard: () -> Unit = {},
+    onAddLayer: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalWorxTokens.current
     var activeFilter by remember { mutableStateOf(LayerFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
+    var addMenuOpen by remember { mutableStateOf(false) }
+    val hasActiveFilter = activeFilter != LayerFilter.ALL || searchQuery.isNotBlank()
 
     val filtered = remember(rows, activeFilter, searchQuery) {
         filterLayerRows(rows, activeFilter, searchQuery)
@@ -198,6 +208,38 @@ fun LayerTreePanel(
                     cursorBrush = SolidColor(tokens.accentPrimary),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            // Create-menu: artboards and typed layers, mirroring canvas tools with buttons.
+            Box {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add artboard or layer",
+                    tint = tokens.accentPrimary,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(tokens.accentPrimary.copy(alpha = 0.16f))
+                        .clickable(onClick = { addMenuOpen = true })
+                        .padding(2.dp),
+                )
+                DropdownMenu(expanded = addMenuOpen, onDismissRequest = { addMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Artboard") },
+                        onClick = {
+                            addMenuOpen = false
+                            onAddArtboard()
+                        },
+                    )
+                    listOf("Frame", "Shape", "Text").forEach { kind ->
+                        DropdownMenuItem(
+                            text = { Text(kind) },
+                            onClick = {
+                                addMenuOpen = false
+                                onAddLayer(kind.lowercase())
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -289,15 +331,44 @@ fun LayerTreePanel(
 
             if (mainRows.isEmpty() && redlinePinned.isEmpty()) {
                 item(key = "empty_layers") {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
                     ) {
                         Text(
-                            text = "No matching layers",
+                            text = if (hasActiveFilter) "No matching layers" else "Nothing here yet",
                             color = tokens.contentMuted,
                             fontSize = 12.sp,
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (hasActiveFilter) {
+                            OutlinedButton(
+                                onClick = {
+                                    activeFilter = LayerFilter.ALL
+                                    searchQuery = ""
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    horizontal = 12.dp,
+                                    vertical = 4.dp,
+                                ),
+                            ) {
+                                Text("Reset Filter", fontSize = 12.sp)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        Button(
+                            onClick = onAddArtboard,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accentPrimary,
+                                contentColor = tokens.surfaceCanvas,
+                            ),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 14.dp,
+                                vertical = 6.dp,
+                            ),
+                        ) {
+                            Text("+ New Artboard", fontSize = 12.sp)
+                        }
                     }
                 }
             } else {

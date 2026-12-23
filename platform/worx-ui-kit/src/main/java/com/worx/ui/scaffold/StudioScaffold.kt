@@ -8,6 +8,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
@@ -116,6 +119,7 @@ fun StudioScaffold(
     isBridgeDrawerOpen: Boolean = false,
     modifier: Modifier = Modifier,
     topBar: (@Composable () -> Unit)? = null,
+    topBarTrailing: (@Composable () -> Unit)? = null,
     modeSwitcher: (@Composable () -> Unit)? = null,
     breadcrumb: (@Composable () -> Unit)? = null,
     floatingToolbar: (@Composable () -> Unit)? = null,
@@ -178,7 +182,7 @@ fun StudioScaffold(
 
         // Top floating bar + ModeSwitcher (kept below the Android status bar / display cutout).
         AnimatedVisibility(
-            visible = !isZenMode && (topBar != null || modeSwitcher != null),
+            visible = !isZenMode && (topBar != null || modeSwitcher != null || topBarTrailing != null),
             enter = fadeIn(fadeSpec) + slideInVertically(structSpecIntOffset) { -it / 2 },
             exit = fadeOut(fadeSpec) + slideOutVertically(structSpecIntOffset) { -it / 2 },
             modifier = Modifier
@@ -187,16 +191,30 @@ fun StudioScaffold(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                if (topBar != null) {
-                    Box(modifier = Modifier.align(Alignment.CenterStart)) {
-                        topBar()
-                    }
+            // Three non-overlapping zones: leading actions left, mode pill centered,
+            // trailing panels right. Each side claims at most half the free width.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    topBar?.invoke()
                 }
-                if (modeSwitcher != null) {
-                    Box(modifier = Modifier.align(Alignment.Center)) {
-                        modeSwitcher()
-                    }
+                Box(modifier = Modifier.wrapContentWidth()) {
+                    modeSwitcher?.invoke()
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    topBarTrailing?.invoke()
                 }
             }
         }

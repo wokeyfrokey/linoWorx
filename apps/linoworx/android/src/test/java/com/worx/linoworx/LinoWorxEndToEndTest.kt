@@ -24,6 +24,7 @@ import com.worx.contracts.TokenBlastRadiusDto
 import com.worx.contracts.ToolId
 import com.worx.contracts.WidthStopDto
 import com.worx.linoworx.state.LinoWorxViewModel
+import com.worx.linoworx.state.StudioScreen
 import com.worx.linoworx.state.isRedlineKindIcon
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * End-to-end user-session coverage through [LinoWorxViewModel] against an in-memory scene engine:
@@ -55,6 +57,9 @@ class LinoWorxEndToEndTest {
         val gateway = InMemorySceneGateway()
         return LinoWorxViewModel(engine = gateway, coroutineScopeOverride = testScope) to gateway
     }
+
+    private fun newViewModel(gateway: InMemorySceneGateway): Pair<LinoWorxViewModel, InMemorySceneGateway> =
+        LinoWorxViewModel(engine = gateway, coroutineScopeOverride = testScope) to gateway
 
     @Test
     fun `complete session - fit, ink, css, redline delete undo, zoom, modes, save round trip`() {
@@ -235,6 +240,87 @@ class LinoWorxEndToEndTest {
         assertEquals(32f, vm.uiState.value.camera.zoom, 0.0001f)
     }
 
+    @Test
+    fun `home gallery lifecycle - start on home, create spawns visible artboard, manage files`() {
+        val projectsDir = java.nio.file.Files.createTempDirectory("linoworx-gallery").toFile()
+        val gateway = InMemorySceneGateway(withPlayground = false)
+        val vm = LinoWorxViewModel(engine = gateway, coroutineScopeOverride = testScope)
+
+        // 1. Fresh launch lands on the Home gallery, not an empty canvas void.
+        assertEquals(StudioScreen.HOME, vm.uiState.value.screen)
+        assertTrue(vm.uiState.value.recentProjects.isEmpty())
+
+        // 2. Capturing a blank template lets subsequent New Projects reset to a pristine scene.
+        vm.captureBlankTemplate(File(projectsDir, "blank_session.worx").absolutePath)
+
+        // 3. Creating a project spawns a visible artboard, auto-fits, and drops into the studio.
+        val docPath = File(projectsDir, "Project 1.worx").absolutePath
+        val artboardId = vm.createNewProject(docPath, widthPx = 1280f, heightPx = 800f)
+        assertNotNull("artboard node created", artboardId)
+        assertEquals(StudioScreen.STUDIO, vm.uiState.value.screen)
+        assertEquals(setOf(artboardId), vm.uiState.value.selectedNodeIds)
+        assertEquals("layers list is no longer empty", 1, vm.uiState.value.layerRows.size)
+        assertEquals("artboard", vm.uiState.value.layerRows.single().kindIcon)
+        assertEquals("saved to disk", docPath, vm.uiState.value.activeDocumentPath)
+        assertFalse("saved project starts clean", vm.uiState.value.isDirty)
+        assertTrue("artboard is centered by auto-fit", vm.uiState.value.camera.zoom > 0f)
+        assertTrue("a document file now exists", File(docPath).exists())
+
+        // 4. The gallery lists the just-saved project (blank template excluded).
+        vm.refreshRecentProjects(projectsDir.absolutePath)
+        assertEquals(listOf("Project 1"), vm.uiState.value.recentProjects.map { it.name })
+
+        // 5. addLayer / addArtboard grow the layer tree and render new nodes.
+        val revBeforeAdd = vm.uiState.value.revision
+        val shapeId = vm.addLayer("shape")
+        assertNotNull(shapeId)
+        assertEquals(2, vm.uiState.value.layerRows.size)
+        assertTrue("shape renders after creation", vm.uiState.value.drawCommands.any { commandId(it) == shapeId })
+        assertTrue(vm.uiState.value.revision > revBeforeAdd)
+
+        val secondArtboard = vm.addArtboard(1280f, 800f)
+        assertNotNull(secondArtboard)
+        assertEquals(3, vm.uiState.value.layerRows.size)
+        // The second artboard is offset so it does not stack directly over the first.
+        val secondBounds = gateway.nodes.getValue(secondArtboard!!).bounds
+        assertTrue("artboards are offset, not overlapping", secondBounds.x > 0f)
+
+        // 6. Frame and Text layer kinds map to engine kinds with bound CSS classes.
+        val frameId = vm.addLayer("frame")
+        val textId = vm.addLayer("text")
+        assertEquals("frame", gateway.nodes.getValue(frameId!!).kindIcon)
+        assertEquals("text", gateway.nodes.getValue(textId!!).kindIcon)
+        assertEquals("text", gateway.nodes.getValue(textId).cssClass)
+
+        // 7. goHome autosaves the active document and returns to the gallery.
+        assertTrue("pending edits are dirty before home", vm.uiState.value.isDirty)
+        vm.goHome()
+        assertEquals(StudioScreen.HOME, vm.uiState.value.screen)
+        assertFalse("autosave clears dirty", vm.uiState.value.isDirty)
+
+        // 8. File management: duplicate, rename, delete all reflect in the gallery list.
+        val duplicatePath = vm.duplicateProject(docPath)
+        assertNotNull(duplicatePath)
+        assertTrue(File(duplicatePath!!).exists())
+        assertEquals(2, vm.uiState.value.recentProjects.size)
+
+        vm.renameProject(docPath, "Logo Sheet")
+        assertTrue(File(projectsDir, "Logo Sheet.worx").exists())
+        assertFalse("old name removed after rename", File(docPath).exists())
+
+        vm.deleteProject(duplicatePath)
+        assertFalse("duplicate removed from disk", File(duplicatePath).exists())
+        assertEquals(listOf("Logo Sheet"), vm.uiState.value.recentProjects.map { it.name })
+
+        // 9. Reopening the saved project returns to the studio with its layers intact.
+        val reopenPath = File(projectsDir, "Logo Sheet.worx").absolutePath
+        assertTrue(vm.openProject(reopenPath))
+        assertEquals(StudioScreen.STUDIO, vm.uiState.value.screen)
+        assertTrue("reopened doc has layers", vm.uiState.value.layerRows.isNotEmpty())
+
+        projectsDir.deleteRecursively()
+    }
+
     private fun commandBoundsFor(command: DrawCommandDto): RectDto? = when (command) {
         is DrawCommandDto.PushClip -> command.bounds
         is DrawCommandDto.DrawText -> command.bounds
@@ -248,7 +334,7 @@ class LinoWorxEndToEndTest {
     }
 
     /** Minimal scene engine: live nodes, snapshot undo/redo, structural CSS validation, .worx journal. */
-    private class InMemorySceneGateway : EngineGateway {
+    private class InMemorySceneGateway(withPlayground: Boolean = true) : EngineGateway {
         data class SceneNode(
             val id: Long,
             val name: String,
@@ -267,7 +353,9 @@ class LinoWorxEndToEndTest {
         private val savedDocuments = mutableMapOf<String, List<SceneNode>>()
 
         init {
-            nodes[1L] = SceneNode(1L, "Playground Artboard", "Artboard", RectDto(0f, 0f, 1200f, 800f))
+            if (withPlayground) {
+                nodes[1L] = SceneNode(1L, "Playground Artboard", "artboard", RectDto(0f, 0f, 1200f, 800f))
+            }
             pushHistory()
         }
 
@@ -300,7 +388,14 @@ class LinoWorxEndToEndTest {
         override fun currentRevision(): Long = rev
 
         override fun createNode(name: String, kindJson: String, parentId: Long?, bounds: RectDto): Long {
-            val kind = if (kindJson.contains("\"Path\"")) "VectorPath" else "Rect"
+            val kind = when {
+                kindJson.contains("\"Artboard\"") -> "artboard"
+                kindJson.contains("\"Frame\"") -> "frame"
+                kindJson.contains("\"Text\"") -> "text"
+                kindJson.contains("\"Path\"") -> "path"
+                kindJson.contains("\"Shape\"") -> "shape"
+                else -> "shape"
+            }
             return allocate(SceneNode(nextId, name, kind, bounds))
         }
 
@@ -492,11 +587,32 @@ class LinoWorxEndToEndTest {
 
         override fun saveWorx(targetPath: String): Boolean {
             savedDocuments[targetPath] = nodes.values.filter { !it.deleted }.map { it.copy() }
+            // Mirror the container to disk so gallery file ops (rename/duplicate/delete) are real.
+            runCatching {
+                val file = File(targetPath)
+                file.parentFile?.mkdirs()
+                file.writeText(
+                    buildString {
+                        savedDocuments.getValue(targetPath).forEach { node ->
+                            appendLine("${node.id}|${node.name}|${node.kindIcon}|${node.bounds.x},${node.bounds.y},${node.bounds.width},${node.bounds.height}")
+                        }
+                    },
+                )
+            }
             return true
         }
 
         override fun loadWorx(sourcePath: String): Boolean {
-            val saved = savedDocuments[sourcePath] ?: return false
+            val saved = savedDocuments[sourcePath]
+                ?: runCatching {
+                    File(sourcePath).takeIf { it.exists() }?.readLines()?.mapNotNull { line ->
+                        val parts = line.split('|')
+                        if (parts.size < 4) return@mapNotNull null
+                        val rect = parts[3].split(',').map { it.toFloat() }
+                        SceneNode(parts[0].toLong(), parts[1], parts[2], RectDto(rect[0], rect[1], rect[2], rect[3]))
+                    }
+                }.getOrNull()
+                ?: return false
             nodes.clear()
             saved.forEach { nodes[it.id] = it.copy() }
             nextId = (nodes.keys.maxOrNull() ?: 0L) + 1

@@ -2,9 +2,13 @@ package com.worx.linoworx
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -55,7 +61,9 @@ import com.worx.input.ShortcutCommand
 import com.worx.linoworx.state.LinoWorxUiState
 import com.worx.linoworx.state.LinoWorxViewModel
 import com.worx.linoworx.state.StudioCanvasInputBridge
+import com.worx.linoworx.state.StudioScreen
 import com.worx.linoworx.state.createDefaultEngineGateway
+import com.worx.linoworx.ui.HomeGalleryScreen
 import com.worx.onboarding.ContextualTipHost
 import com.worx.onboarding.FirstRunSetupSheet
 import com.worx.onboarding.OnboardingRepository
@@ -104,6 +112,12 @@ class MainActivity : ComponentActivity() {
     private val documentManager = ProjectDocumentManager()
     private var canvasViewRef: StudioCanvasView? = null
 
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && ::viewModel.isInitialized) {
+            importWorxUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -140,6 +154,12 @@ class MainActivity : ComponentActivity() {
             if (capabilityProfile.supportsWideColorP3) ColorSpaceDto.DISPLAY_P3 else ColorSpaceDto.SRGB,
         )
 
+        // Snapshot the pristine empty scene once so "New Project" can truly reset later.
+        runCatching {
+            val blankFile = File(filesDir, "blank_session.worx")
+            viewModel.captureBlankTemplate(blankFile.absolutePath)
+        }
+
         onboardingRepository = OnboardingRepository(onboardingDataStore)
         handleIncomingIntent(intent)
 
@@ -153,6 +173,35 @@ class MainActivity : ComponentActivity() {
             }
 
             WorxTheme(darkTheme = true) {
+                if (uiState.screen == StudioScreen.HOME) {
+                    HomeGalleryScreen(
+                        recentProjects = uiState.recentProjects,
+                        onNewProject = { widthPx, heightPx ->
+                            viewModel.createNewProject(
+                                documentPath = File(projectsDir(), nextProjectName()).absolutePath,
+                                widthPx = widthPx.toFloat(),
+                                heightPx = heightPx.toFloat(),
+                            )
+                        },
+                        onImportWorx = { importLauncher.launch(arrayOf("*/*")) },
+                        onOpenProject = { path -> viewModel.openProject(path) },
+                        onOpenPlayground = {
+                            runCatching {
+                                val scratch = copyPlaygroundToScratch(
+                                    assetStreamProvider = { assets.open(PLAYGROUND_ASSET_NAME) },
+                                    cacheDir = cacheDir,
+                                )
+                                viewModel.loadWorx(scratch.absolutePath)
+                                viewModel.setShowPlaygroundHud(true)
+                            }
+                        },
+                        onDeleteProject = { viewModel.deleteProject(it) },
+                        onDuplicateProject = { viewModel.duplicateProject(it) },
+                        onRenameProject = { path, newName -> viewModel.renameProject(path, newName) },
+                        onRefresh = { viewModel.refreshRecentProjects(projectsDir().absolutePath) },
+                    )
+                } else {
+                BackHandler { viewModel.goHome() }
                 LinoWorxStudioHost(
                     uiState = uiState,
                     viewModel = viewModel,
@@ -193,7 +242,48 @@ class MainActivity : ComponentActivity() {
                         scope.launch { onboardingRepository.setTipsEnabled(false) }
                     },
                 )
+                }
             }
+        }
+    }
+
+    /** Persistent app-private gallery directory holding user `.worx` documents. */
+    private fun projectsDir(): File = File(filesDir, "projects").apply { mkdirs() }
+
+    private fun nextProjectName(): String {
+        val dir = projectsDir()
+        var index = 1
+        while (File(dir, "Project $index.worx").exists()) index += 1
+        return "Project $index"
+    }
+
+    /** Copies a SAF-selected `.worx` into the projects dir and opens it in the studio. */
+    private fun importWorxUri(uri: Uri) {
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()
+        val base = (displayName ?: "Imported project")
+            .substringBeforeLast('.')
+            .replace(Regex("""[\\/:*?"<>|]+"""), "_")
+            .ifBlank { "Imported project" }
+        var target = File(projectsDir(), "$base.worx")
+        var counter = 2
+        while (target.exists()) {
+            target = File(projectsDir(), "$base copy $counter.worx")
+            counter += 1
+        }
+        val imported = runCatching {
+            contentResolver.openInputStream(uri)?.use { input -> target.writeBytes(input.readBytes()) } ?: error("empty stream")
+            true
+        }.getOrElse {
+            viewModel.showNotice("Import failed: ${it.message}")
+            return
+        }
+        if (imported) {
+            viewModel.openProject(target.absolutePath)
         }
     }
 
@@ -342,17 +432,28 @@ private fun LinoWorxStudioHost(
                     val canUndo = currentHistoryIndex > 0 ||
                         (currentHistoryIndex < 0 && branchHistory.isNotEmpty())
                     val canRedo = currentHistoryIndex >= 0 && currentHistoryIndex < branchHistory.lastIndex
+                    TextButton(onClick = { viewModel.goHome() }) {
+                        Text("⌂ Home", fontSize = 12.sp)
+                    }
                     PreviousModeReturnPill(
                         previousMode = uiState.previousMode,
                         onReturn = { viewModel.returnToPreviousMode() },
                         hazeState = hazeState,
                         thermalHeadroom = uiState.thermalHeadroom,
                     )
-                    TextButton(onClick = { viewModel.undo() }, enabled = canUndo) {
-                        Text("↩︎ Undo")
+                    TextButton(
+                        onClick = { viewModel.undo() },
+                        enabled = canUndo,
+                        modifier = Modifier.semantics { contentDescription = "Undo" },
+                    ) {
+                        Text("↩︎", fontSize = 14.sp)
                     }
-                    TextButton(onClick = { viewModel.redo() }, enabled = canRedo) {
-                        Text("↪︎ Redo")
+                    TextButton(
+                        onClick = { viewModel.redo() },
+                        enabled = canRedo,
+                        modifier = Modifier.semantics { contentDescription = "Redo" },
+                    ) {
+                        Text("↪︎", fontSize = 14.sp)
                     }
                     var zoomMenuOpen by remember { mutableStateOf(false) }
                     Box {
@@ -390,18 +491,31 @@ private fun LinoWorxStudioHost(
                             )
                         }
                     }
-
+                }
+            }
+        },
+        topBarTrailing = {
+            WorxGlassSurface(
+                hazeState = hazeState,
+                thermalHeadroom = uiState.thermalHeadroom,
+                shape = RoundedCornerShape(WorxTokens.RADIUS_INNER),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
                     TextButton(onClick = { viewModel.setCommandPaletteVisible(true) }) {
-                        Text("Palette")
+                        Text("Palette", fontSize = 12.sp)
                     }
                     TextButton(onClick = { viewModel.setAssetShelfOpen(!uiState.isAssetShelfOpen) }) {
-                        Text("Assets")
+                        Text("Assets", fontSize = 12.sp)
                     }
                     TextButton(onClick = { viewModel.setHistoryDrawerOpen(!uiState.isHistoryDrawerOpen) }) {
-                        Text("History")
+                        Text("History", fontSize = 12.sp)
                     }
                     TextButton(onClick = { viewModel.setDevToolsOpen(!uiState.isDevToolsOpen) }) {
-                        Text("DevTools")
+                        Text("DevTools", fontSize = 12.sp)
                     }
                 }
             }
@@ -465,6 +579,8 @@ private fun LinoWorxStudioHost(
                         onReorder = { _, _ -> },
                         onDeleteNode = { id -> viewModel.deleteNodes(listOf(id)) },
                         onClearRedlines = { showClearRedlinesDialog = true },
+                        onAddArtboard = { viewModel.addArtboard(1280f, 800f) },
+                        onAddLayer = { kind -> viewModel.addLayer(kind) },
                     )
                 },
                 bridgeContent = {
