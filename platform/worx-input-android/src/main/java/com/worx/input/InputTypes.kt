@@ -134,6 +134,8 @@ interface InputActionCallback {
     fun onCameraSnapBack(restoredCamera: CameraStateDto) {}
     fun onUndo() {}
     fun onRedo() {}
+    /** 2-finger double-tap: reframe/fly the camera back to the artboard. */
+    fun onFitRequested() {}
     fun onQuickMenu(x: Float, y: Float) {}
     fun onCommandPalette() {}
     fun onZenToggle() {}

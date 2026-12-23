@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -25,12 +29,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
@@ -288,6 +295,7 @@ private fun LinoWorxStudioHost(
     val cssEditorHandle = remember { CssEditorHandle() }
     val inputBridge = remember(viewModel) { StudioCanvasInputBridge(viewModel) }
     val updateScope = rememberCoroutineScope()
+    var showClearRedlinesDialog by remember { mutableStateOf(false) }
     val commands = remember(uiState.iconPacks) {
         buildDefaultCommands(uiState.iconPacks.flatMap { it.icons })
     }
@@ -329,12 +337,60 @@ private fun LinoWorxStudioHost(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
+                    val branchHistory = uiState.historyRows.filter { it.isOnActiveBranch }
+                    val currentHistoryIndex = branchHistory.indexOfFirst { it.isCurrent }
+                    val canUndo = currentHistoryIndex > 0 ||
+                        (currentHistoryIndex < 0 && branchHistory.isNotEmpty())
+                    val canRedo = currentHistoryIndex >= 0 && currentHistoryIndex < branchHistory.lastIndex
                     PreviousModeReturnPill(
                         previousMode = uiState.previousMode,
                         onReturn = { viewModel.returnToPreviousMode() },
                         hazeState = hazeState,
                         thermalHeadroom = uiState.thermalHeadroom,
                     )
+                    TextButton(onClick = { viewModel.undo() }, enabled = canUndo) {
+                        Text("↩︎ Undo")
+                    }
+                    TextButton(onClick = { viewModel.redo() }, enabled = canRedo) {
+                        Text("↪︎ Redo")
+                    }
+                    var zoomMenuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { zoomMenuOpen = true }) {
+                            Text("Fit · ${(uiState.camera.zoom * 100).toInt()}%")
+                        }
+                        DropdownMenu(expanded = zoomMenuOpen, onDismissRequest = { zoomMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Fit Artboard") },
+                                onClick = {
+                                    zoomMenuOpen = false
+                                    viewModel.requestFitToContent()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("100%") },
+                                onClick = {
+                                    zoomMenuOpen = false
+                                    viewModel.setZoomPreset(1f)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("200%") },
+                                onClick = {
+                                    zoomMenuOpen = false
+                                    viewModel.setZoomPreset(2f)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Center Selection") },
+                                onClick = {
+                                    zoomMenuOpen = false
+                                    viewModel.centerSelection()
+                                },
+                            )
+                        }
+                    }
+
                     TextButton(onClick = { viewModel.setCommandPaletteVisible(true) }) {
                         Text("Palette")
                     }
@@ -407,6 +463,8 @@ private fun LinoWorxStudioHost(
                         onToggleVisible = { _, _ -> },
                         onToggleLocked = { _, _ -> },
                         onReorder = { _, _ -> },
+                        onDeleteNode = { id -> viewModel.deleteNodes(listOf(id)) },
+                        onClearRedlines = { showClearRedlinesDialog = true },
                     )
                 },
                 bridgeContent = {
@@ -568,6 +626,84 @@ private fun LinoWorxStudioHost(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = 84.dp, top = 72.dp),
+                )
+            }
+
+            // On-canvas floating action bar above the selection (button parity for gestures).
+            val selectionBounds = if (uiState.selectedNodeIds.isNotEmpty()) {
+                viewModel.selectionBoundsWorld()
+            } else {
+                null
+            }
+            if (selectionBounds != null && selectionBounds.width > 0f) {
+                val cam = uiState.camera
+                val anchorX = cam.panX + cam.zoom * (selectionBounds.x + selectionBounds.width / 2f)
+                val anchorY = (cam.panY + cam.zoom * selectionBounds.y - 40f).coerceAtLeast(60f)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = anchorX.dp, y = anchorY.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "${uiState.selectedNodeIds.size} selected",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        TextButton(onClick = { viewModel.centerSelection() }) {
+                            Text("Center", fontSize = 11.sp)
+                        }
+                        TextButton(onClick = { viewModel.deleteSelected() }) {
+                            Text("Delete", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            // Action-feedback banner (delete confirmations with one-tap Undo).
+            uiState.noticeText?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 88.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    ) {
+                        Text(notice, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { viewModel.undo(); viewModel.dismissNotice() }) {
+                            Text("Undo")
+                        }
+                    }
+                }
+            }
+
+            if (showClearRedlinesDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearRedlinesDialog = false },
+                    title = { Text("Clear all redlines?") },
+                    text = { Text("Every annotation pin in this document will be deleted. This can be undone once from History.") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showClearRedlinesDialog = false
+                                viewModel.clearAllRedlines()
+                            },
+                        ) {
+                            Text("Clear All", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearRedlinesDialog = false }) { Text("Cancel") }
+                    },
                 )
             }
 

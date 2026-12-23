@@ -1,5 +1,6 @@
 package com.worx.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,9 +27,13 @@ import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,7 +45,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.worx.contracts.Handedness
 import com.worx.contracts.ModeRegistry
 import com.worx.contracts.StudioMode
@@ -51,11 +58,15 @@ import com.worx.ui.theme.WorxGlassSurface
 import com.worx.ui.theme.WorxTokens
 import com.worx.ui.theme.concentricInnerRadius
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.delay
 
 /**
  * Ghost opacity applied to floating chrome while an active stylus stroke is underway.
  */
 const val DRAWING_RECEDED_ALPHA: Float = 0.25f
+
+/** How long the active-tool announcement pill stays visible after a switch. */
+private const val TOOL_PILL_TTL_MS = 1100L
 
 fun toolDisplayName(tool: ToolId): String = when (tool) {
     ToolId.SELECT -> "Select"
@@ -143,6 +154,15 @@ fun FloatingToolbar(
 
     val outerPadding = 6.dp
     val buttonRadius = concentricInnerRadius(WorxTokens.RADIUS_SHELL, outerPadding)
+    val tokens = LocalWorxTokens.current
+
+    // Announce the active tool briefly whenever it changes (gesture/button agnostic).
+    var pillLabel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeTool) {
+        pillLabel = toolDisplayName(activeTool)
+        delay(TOOL_PILL_TTL_MS)
+        pillLabel = null
+    }
 
     WorxGlassSurface(
         hazeState = hazeState,
@@ -158,6 +178,23 @@ fun FloatingToolbar(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(outerPadding),
         ) {
+            // Fading pill announces the newly active tool so icon switches stay legible.
+            AnimatedVisibility(visible = pillLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tokens.accentPrimary.copy(alpha = 0.22f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = pillLabel.orEmpty(),
+                        color = tokens.accentPrimary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
             tools.forEach { tool ->
                 ToolbarButton(
                     tool = tool,
@@ -213,11 +250,23 @@ private fun ToolbarButton(
                 onClick = onClick,
             ),
     ) {
-        Icon(
-            imageVector = toolIconVector(tool),
-            contentDescription = null,
-            tint = if (isSelected) tokens.accentPrimary else tokens.contentSecondary,
-            modifier = Modifier.size(20.dp),
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = toolIconVector(tool),
+                contentDescription = null,
+                tint = if (isSelected) tokens.accentPrimary else tokens.contentSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                color = if (isSelected) tokens.accentPrimary else tokens.contentMuted,
+                fontSize = 7.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+        }
     }
 }

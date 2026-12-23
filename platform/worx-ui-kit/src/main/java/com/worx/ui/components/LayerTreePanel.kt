@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
@@ -40,7 +41,10 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +57,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,6 +138,8 @@ fun LayerTreePanel(
     onToggleVisible: (Long, Boolean) -> Unit,
     onToggleLocked: (Long, Boolean) -> Unit,
     onReorder: (nodeId: Long, targetIndex: Int) -> Unit,
+    onDeleteNode: (Long) -> Unit = {},
+    onClearRedlines: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalWorxTokens.current
@@ -227,30 +235,49 @@ fun LayerTreePanel(
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (redlinePinned.isNotEmpty()) {
                 item(key = "header_redlines") {
-                    Text(
-                        text = "Redlines (${redlinePinned.size})",
-                        color = tokens.statusWarning,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
+                    ) {
+                        Text(
+                            text = "Redlines (${redlinePinned.size})",
+                            color = tokens.statusWarning,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "Clear All",
+                            color = tokens.statusError,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onClearRedlines)
+                                .semantics { contentDescription = "Clear all redlines" }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 itemsIndexed(
                     items = redlinePinned,
                     key = { _, row -> "pin_${row.nodeId}" },
                 ) { index, row ->
-                    LayerRowItem(
-                        row = row,
-                        isSelected = row.nodeId in selectedNodeIds,
-                        canMoveUp = index > 0,
-                        canMoveDown = index < redlinePinned.lastIndex,
-                        onSelect = { onSelectNode(row.nodeId) },
-                        onToggleExpand = { onToggleExpand(row.nodeId) },
-                        onToggleVisible = { onToggleVisible(row.nodeId, !row.visible) },
-                        onToggleLocked = { onToggleLocked(row.nodeId, !row.locked) },
-                        onMoveUp = { onReorder(row.nodeId, (index - 1).coerceAtLeast(0)) },
-                        onMoveDown = { onReorder(row.nodeId, (index + 1).coerceAtMost(redlinePinned.lastIndex)) },
-                    )
+                    SwipeToDeleteRow(nodeId = row.nodeId, onDelete = onDeleteNode) {
+                        LayerRowItem(
+                            row = row,
+                            isSelected = row.nodeId in selectedNodeIds,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < redlinePinned.lastIndex,
+                            onSelect = { onSelectNode(row.nodeId) },
+                            onToggleExpand = { onToggleExpand(row.nodeId) },
+                            onToggleVisible = { onToggleVisible(row.nodeId, !row.visible) },
+                            onToggleLocked = { onToggleLocked(row.nodeId, !row.locked) },
+                            onMoveUp = { onReorder(row.nodeId, (index - 1).coerceAtLeast(0)) },
+                            onMoveDown = { onReorder(row.nodeId, (index + 1).coerceAtMost(redlinePinned.lastIndex)) },
+                            onDelete = { onDeleteNode(row.nodeId) },
+                        )
+                    }
                 }
                 item(key = "divider_redlines") {
                     HorizontalDivider(
@@ -278,21 +305,70 @@ fun LayerTreePanel(
                     items = mainRows,
                     key = { _, row -> row.nodeId },
                 ) { index, row ->
-                    LayerRowItem(
-                        row = row,
-                        isSelected = row.nodeId in selectedNodeIds,
-                        canMoveUp = index > 0,
-                        canMoveDown = index < mainRows.lastIndex,
-                        onSelect = { onSelectNode(row.nodeId) },
-                        onToggleExpand = { onToggleExpand(row.nodeId) },
-                        onToggleVisible = { onToggleVisible(row.nodeId, !row.visible) },
-                        onToggleLocked = { onToggleLocked(row.nodeId, !row.locked) },
-                        onMoveUp = { onReorder(row.nodeId, (index - 1).coerceAtLeast(0)) },
-                        onMoveDown = { onReorder(row.nodeId, (index + 1).coerceAtMost(mainRows.lastIndex)) },
-                    )
+                    SwipeToDeleteRow(nodeId = row.nodeId, onDelete = onDeleteNode) {
+                        LayerRowItem(
+                            row = row,
+                            isSelected = row.nodeId in selectedNodeIds,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < mainRows.lastIndex,
+                            onSelect = { onSelectNode(row.nodeId) },
+                            onToggleExpand = { onToggleExpand(row.nodeId) },
+                            onToggleVisible = { onToggleVisible(row.nodeId, !row.visible) },
+                            onToggleLocked = { onToggleLocked(row.nodeId, !row.locked) },
+                            onMoveUp = { onReorder(row.nodeId, (index - 1).coerceAtLeast(0)) },
+                            onMoveDown = { onReorder(row.nodeId, (index + 1).coerceAtMost(mainRows.lastIndex)) },
+                            onDelete = { onDeleteNode(row.nodeId) },
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/**
+ * End-to-start swipe deletes the row (visual snap-back; the engine refresh removes it).
+ * Button parity is kept: the same row also shows an explicit Trash icon when selected.
+ */
+@Composable
+private fun SwipeToDeleteRow(
+    nodeId: Long,
+    onDelete: (Long) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val tokens = LocalWorxTokens.current
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onDelete(nodeId)
+            }
+            // Never stay dismissed: the refreshed Rust layer list decides removal, so a
+            // rejected delete (e.g. isolation root) snaps the row back into place.
+            false
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = {
+            Box(
+                contentAlignment = Alignment.CenterEnd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tokens.statusError.copy(alpha = 0.28f))
+                    .padding(end = 16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = null,
+                    tint = tokens.statusError,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        },
+    ) {
+        content()
     }
 }
 
@@ -308,6 +384,7 @@ private fun LayerRowItem(
     onToggleLocked: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val tokens = LocalWorxTokens.current
     val indent = (row.depth.coerceIn(0, 8) * 12).dp
@@ -469,6 +546,17 @@ private fun LayerRowItem(
                     modifier = Modifier.size(16.dp).clickable(onClick = onMoveDown),
                 )
             }
+            Spacer(modifier = Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = "Delete ${row.name}",
+                tint = tokens.statusError,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete)
+                    .padding(1.dp),
+            )
         } else {
             Icon(
                 imageVector = Icons.Rounded.DragHandle,

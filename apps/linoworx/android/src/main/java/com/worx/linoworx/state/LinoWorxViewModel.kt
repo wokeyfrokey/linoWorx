@@ -59,6 +59,15 @@ private const val MAX_CAMERA_ZOOM = 32f
 /** Stylus strokes with at most this many captured points behave as taps (selection), not ink. */
 private const val STROKE_TAP_MAX_POINTS = 4
 
+/** Lifetime of the action-feedback notice banner. */
+private const val NOTICE_TTL_MS = 4500L
+
+/** Kind-token match mirroring `LayerFilter.REDLINES` semantics (kept local: no ui-kit dep). */
+internal fun isRedlineKindIcon(kindIcon: String): Boolean {
+    val normalized = kindIcon.lowercase()
+    return listOf("redline", "annotation", "pin", "note").any { normalized.contains(it) }
+}
+
 /**
  * Immutable UI state snapshot driving LinoWorx Compose chrome and `StudioCanvasView`.
  */
@@ -123,6 +132,7 @@ data class LinoWorxUiState(
     val updateStatusText: String = "",
     val isUpdateAvailable: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
+    val noticeText: String? = null,
     val activeDocumentPath: String? = null,
     val isDirty: Boolean = false,
 ) {
@@ -177,6 +187,9 @@ class LinoWorxViewModel(
 
     /** True once a real canvas gesture moved the camera; suppresses further automatic fit passes. */
     private var cameraIsUserAdjusted: Boolean = false
+
+    /** Invalidates the running [showNotice] auto-clear job when a newer notice arrives. */
+    private var noticeSerial: Int = 0
 
     /** Cached `linoworx-dev-latest` discovery results consumed by [downloadAndStageUpdate]. */
     private var pendingReleaseMeta: String? = null
@@ -380,6 +393,117 @@ class LinoWorxViewModel(
             isolationRoot = state.isolationRootId,
         )
         selectNode(hit?.nodeId)
+    }
+
+    /** Button/gesture entry for “Fit Artboard” (top-bar pill, menu, 2-finger double-tap). */
+    fun requestFitToContent(): Boolean = fitCameraToContent()
+
+    /**
+     * Snaps the camera to [targetZoom] around the viewport center (rotation-independent at the
+     * center point), used by the zoom pill menu (`100%`, `200%`).
+     */
+    fun setZoomPreset(targetZoom: Float) {
+        val state = _uiState.value
+        if (!targetZoom.isFinite() || targetZoom <= 0f) return
+        val zoom = targetZoom.coerceIn(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
+        val cx = state.viewport.width / 2f
+        val cy = state.viewport.height / 2f
+        val current = state.camera
+        val currentZoom = if (current.zoom.isFinite() && current.zoom > 0f) current.zoom else 1f
+        updateCamera(
+            current.copy(
+                panX = cx - zoom * (cx - current.panX) / currentZoom,
+                panY = cy - zoom * (cy - current.panY) / currentZoom,
+                zoom = zoom,
+            ),
+        )
+    }
+
+    /** Pans (zoom unchanged) so the selection's world AABB centers in the viewport. */
+    fun centerSelection() {
+        val state = _uiState.value
+        if (state.selectedNodeIds.isEmpty()) return
+        val bounds = selectionBoundsWorld() ?: return
+        if (bounds.width <= 0f || bounds.height <= 0f) return
+        val camera = state.camera
+        updateCamera(
+            camera.copy(
+                panX = state.viewport.width / 2f - camera.zoom * (bounds.x + bounds.width / 2f),
+                panY = state.viewport.height / 2f - camera.zoom * (bounds.y + bounds.height / 2f),
+            ),
+        )
+    }
+
+    /** World-space AABB of everything drawn for the current selection, or null when unknown. */
+    fun selectionBoundsWorld(): RectDto? {
+        val state = _uiState.value
+        if (state.selectedNodeIds.isEmpty()) return null
+        return contentBoundsFromCommands(
+            state.drawCommands.filter { commandNodeId(it) in state.selectedNodeIds },
+        )
+    }
+
+    /** `nodeId` carried by any positioned draw command variant; -1 for structural pops. */
+    private fun commandNodeId(command: DrawCommandDto): Long = when (command) {
+        is DrawCommandDto.PushClip -> command.nodeId
+        is DrawCommandDto.PushLayerEffect -> command.nodeId
+        is DrawCommandDto.FillPath -> command.nodeId
+        is DrawCommandDto.StrokePath -> command.nodeId
+        is DrawCommandDto.DrawText -> command.nodeId
+        is DrawCommandDto.DrawPinBadge -> command.nodeId
+        else -> -1L
+    }
+
+    /**
+     * Deletes [nodeIds] through the engine (single undoable step per node, replayable via
+     * [undo]) and surfaces a "Deleted … · Undo" notice. Root/isolation ids are skipped.
+     */
+    fun deleteNodes(nodeIds: Collection<Long>) {
+        val state = _uiState.value
+        val targets = nodeIds.filter { it > 0L && it != state.isolationRootId }.distinct()
+        if (targets.isEmpty()) return
+        targets.forEach { engine.deleteNode(it) }
+        _uiState.update {
+            it.copy(
+                revision = engine.currentRevision(),
+                isDirty = true,
+                selectedNodeIds = it.selectedNodeIds - targets.toSet(),
+            )
+        }
+        refreshSceneState()
+        showNotice(if (targets.size == 1) "Deleted 1 layer · tap Undo to restore" else "Deleted ${targets.size} layers · tap Undo to restore")
+    }
+
+    fun deleteSelected() = deleteNodes(_uiState.value.selectedNodeIds)
+
+    /** Deletes every redline/annotation node currently listed by the engine for the mode. */
+    fun clearAllRedlines() {
+        val ids = engine.listLayerRows(_uiState.value.activeMode)
+            .filter { isRedlineKindIcon(it.kindIcon) }
+            .map { it.nodeId }
+        if (ids.isEmpty()) {
+            showNotice("No redlines to clear")
+            return
+        }
+        deleteNodes(ids)
+    }
+
+    /** Ephemeral action-feedback banner; auto-clears after a few seconds. */
+    fun showNotice(text: String) {
+        _uiState.update { it.copy(noticeText = text) }
+        noticeSerial += 1
+        val serial = noticeSerial
+        workScope.launch {
+            kotlinx.coroutines.delay(NOTICE_TTL_MS)
+            if (noticeSerial == serial) {
+                _uiState.update { if (it.noticeText == text) it.copy(noticeText = null) else it }
+            }
+        }
+    }
+
+    fun dismissNotice() {
+        noticeSerial += 1
+        _uiState.update { it.copy(noticeText = null) }
     }
 
     /**

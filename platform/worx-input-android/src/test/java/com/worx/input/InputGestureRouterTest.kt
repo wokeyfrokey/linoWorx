@@ -18,6 +18,7 @@ class InputGestureRouterTest {
         val snapBacks = mutableListOf<CameraStateDto>()
         var undoCount = 0
         var redoCount = 0
+        var fitCount = 0
         var quickMenuCalls = mutableListOf<Pair<Float, Float>>()
         var commandPaletteCount = 0
         var zenToggleCount = 0
@@ -54,6 +55,10 @@ class InputGestureRouterTest {
 
         override fun onRedo() {
             redoCount += 1
+        }
+
+        override fun onFitRequested() {
+            fitCount += 1
         }
 
         override fun onQuickMenu(x: Float, y: Float) {
@@ -146,6 +151,48 @@ class InputGestureRouterTest {
 
     private fun fp(id: Int, x: Float, y: Float) =
         PointerSample(id = id, x = x, y = y, toolType = PointerToolType.FINGER)
+
+    @Test
+    fun twoFingerDoubleTapRequestsFitInsteadOfSecondUndo() {
+        val cb = RecordingCallback()
+        val router = InputGestureRouter(cb)
+
+        // First 2-finger tap (no host view): Undo fires immediately, tap window opens.
+        router.routeEvent(fingerEvent(RawInputAction.DOWN, listOf(fp(1, 300f, 300f)), 5000L))
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_DOWN, listOf(fp(1, 300f, 300f), fp(2, 360f, 300f)), 5010L, actionIndex = 1),
+        )
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_UP, listOf(fp(1, 300f, 300f), fp(2, 360f, 300f)), 5050L, actionIndex = 1),
+        )
+        router.routeEvent(fingerEvent(RawInputAction.UP, listOf(fp(1, 300f, 300f)), 5060L))
+        assertEquals(1, cb.undoCount)
+        assertEquals(0, cb.fitCount)
+
+        // Second 2-finger tap within the double window: Fit requested, no extra Undo.
+        router.routeEvent(fingerEvent(RawInputAction.DOWN, listOf(fp(1, 305f, 300f)), 5150L))
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_DOWN, listOf(fp(1, 305f, 300f), fp(2, 365f, 300f)), 5160L, actionIndex = 1),
+        )
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_UP, listOf(fp(1, 305f, 300f), fp(2, 365f, 300f)), 5190L, actionIndex = 1),
+        )
+        router.routeEvent(fingerEvent(RawInputAction.UP, listOf(fp(1, 305f, 300f)), 5200L))
+        assertEquals(1, cb.undoCount)
+        assertEquals(1, cb.fitCount)
+
+        // A third isolated tap (window expired) undoes again rather than fitting.
+        router.routeEvent(fingerEvent(RawInputAction.DOWN, listOf(fp(1, 300f, 300f)), 6000L))
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_DOWN, listOf(fp(1, 300f, 300f), fp(2, 360f, 300f)), 6010L, actionIndex = 1),
+        )
+        router.routeEvent(
+            fingerEvent(RawInputAction.POINTER_UP, listOf(fp(1, 300f, 300f), fp(2, 360f, 300f)), 6050L, actionIndex = 1),
+        )
+        router.routeEvent(fingerEvent(RawInputAction.UP, listOf(fp(1, 300f, 300f)), 6060L))
+        assertEquals(2, cb.undoCount)
+        assertEquals(1, cb.fitCount)
+    }
 
     @Test
     fun palmRejectedDuringHoverAndGraceWindow_thenAcceptedAfterExpiry() {

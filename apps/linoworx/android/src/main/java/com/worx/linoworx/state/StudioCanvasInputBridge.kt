@@ -99,6 +99,10 @@ class StudioCanvasInputBridge(
 
             override fun onRedo() = viewModel.redo()
 
+            override fun onFitRequested() {
+                viewModel.requestFitToContent()
+            }
+
             override fun onQuickMenu(x: Float, y: Float) {
                 viewModel.setCommandPaletteVisible(true)
             }

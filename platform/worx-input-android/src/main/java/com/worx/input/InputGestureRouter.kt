@@ -101,11 +101,29 @@ class InputGestureRouter(
     private var currentStylusPressure: Float = 0f
     private var currentStylusTiltRad: Float = 0f
 
+    /** View captured from [handleMotionEvent]; enables timer-based 2-finger double-tap debouncing. */
+    private var hostView: View? = null
+    private var twoTapPendingMs = Long.MIN_VALUE
+    private val pendingTwoTapUndo = Runnable {
+        if (twoTapPendingMs != Long.MIN_VALUE) {
+            twoTapPendingMs = Long.MIN_VALUE
+            callback.onUndo()
+        }
+    }
+
+    /** Clears any debounced two-finger-tap Undo (used before mode resets or programmatic cancels). */
+    fun cancelPendingTwoTapUndo() {
+        if (twoTapPendingMs == Long.MIN_VALUE) return
+        twoTapPendingMs = Long.MIN_VALUE
+        hostView?.removeCallbacks(pendingTwoTapUndo)
+    }
+
     /**
      * Thin Android [MotionEvent] adapter calling `view.requestUnbufferedDispatch(event)` on
      * stylus `ACTION_DOWN` and avoiding heap allocations on steady-state hover/move events.
      */
     fun handleMotionEvent(view: View, event: MotionEvent): Boolean {
+        hostView = view
         val maskedAction = event.actionMasked
         val actionIndex = event.actionIndex
         val rawToolType = if (actionIndex in 0 until event.pointerCount) {
@@ -574,7 +592,24 @@ class InputGestureRouter(
                         durationMs in 0L..multiTapMaxDurationMs
                     if (isTapCandidate) {
                         when (maxFingerCount) {
-                            2 -> callback.onUndo()
+                            2 -> {
+                                val view = hostView
+                                val isDoubleTap = twoTapPendingMs != Long.MIN_VALUE &&
+                                    event.eventTimeMs - twoTapPendingMs <= TWO_TAP_FIT_WINDOW_MS
+                                if (isDoubleTap) {
+                                    // Second tap of a double: cancel the debounced Undo and Fit instead.
+                                    view?.removeCallbacks(pendingTwoTapUndo)
+                                    twoTapPendingMs = Long.MIN_VALUE
+                                    callback.onFitRequested()
+                                } else if (view != null) {
+                                    // First tap: defer Undo slightly so a quick second tap can become Fit.
+                                    twoTapPendingMs = event.eventTimeMs
+                                    view.postDelayed(pendingTwoTapUndo, TWO_TAP_FIT_WINDOW_MS)
+                                } else {
+                                    twoTapPendingMs = event.eventTimeMs
+                                    callback.onUndo()
+                                }
+                            }
                             3 -> callback.onRedo()
                             4 -> callback.onZenToggle()
                         }
@@ -823,6 +858,7 @@ class InputGestureRouter(
         const val SWIPE_MIN_DISTANCE_PX: Float = 80f
         const val HOLD_REPEAT_INITIAL_DELAY_MS: Long = 450L
         const val HOLD_REPEAT_INTERVAL_MS: Long = 220L
+        const val TWO_TAP_FIT_WINDOW_MS: Long = 320L
         const val MIN_ZOOM: Float = 0.1f
         const val MAX_ZOOM: Float = 32f
         private const val MIN_SPAN_EPS: Float = 1e-3f
