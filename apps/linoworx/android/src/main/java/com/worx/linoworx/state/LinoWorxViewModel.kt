@@ -32,6 +32,7 @@ import com.worx.contracts.WidthStopDto
 import com.worx.devtools.DiagnosticRingBuffer
 import com.worx.devtools.GitHubReleaseUpdater
 import com.worx.devtools.PerformanceMetricsSnapshot
+import com.worx.devtools.ReleaseVersionInfo
 import com.worx.editor.CssDebounceController
 import com.worx.input.ModifierState
 import com.worx.opencode.McpReviewBannerState
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.ArrayDeque
 
 /** Keep in sync with `InputGestureRouter`'s MIN/MAX zoom so a fitted camera stays gesture-reachable. */
@@ -119,6 +121,8 @@ data class LinoWorxUiState(
     val readyForOpenCode: Boolean = false,
     val underlayOpacity: Float = 0.5f,
     val updateStatusText: String = "",
+    val isUpdateAvailable: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
     val activeDocumentPath: String? = null,
     val isDirty: Boolean = false,
 ) {
@@ -173,6 +177,11 @@ class LinoWorxViewModel(
 
     /** True once a real canvas gesture moved the camera; suppresses further automatic fit passes. */
     private var cameraIsUserAdjusted: Boolean = false
+
+    /** Cached `linoworx-dev-latest` discovery results consumed by [downloadAndStageUpdate]. */
+    private var pendingReleaseMeta: String? = null
+    private var pendingRemote: ReleaseVersionInfo? = null
+    private var pendingPat: String? = null
 
     val cssDebounceController: CssDebounceController = CssDebounceController(
         scope = workScope,
@@ -676,26 +685,96 @@ class LinoWorxViewModel(
 
     /**
      * Queries the rolling `linoworx-dev-latest` GitHub Release (REST API; repo is private,
-     * so a read-only runtime PAT is required) and reports the outcome via [setUpdateStatusText].
+     * so a read-only runtime PAT is required). Caches the raw release metadata + PAT so
+     * [downloadAndStageUpdate] can fetch the APK asset without a second discovery round-trip.
      */
     fun checkForUpdate(runtimePat: String?, currentVersionCode: Int, currentShortSha: String) {
         setUpdateStatusText("Checking GitHub…")
+        _uiState.update { it.copy(isUpdateAvailable = false) }
         workScope.launch {
-            val remote = GitHubReleaseUpdater
-                .fetchLatestVersionJson(runtimePat = runtimePat?.ifBlank { null })
+            val releaseMeta = GitHubReleaseUpdater.fetchReleaseMeta(runtimePat = runtimePat?.ifBlank { null })
+            val remote = releaseMeta
+                ?.let { GitHubReleaseUpdater.fetchVersionJsonAsset(it, runtimePat?.ifBlank { null }) }
                 ?.let { GitHubReleaseUpdater.parseVersionJson(it) }
-            setUpdateStatusText(
-                when {
-                    remote == null && runtimePat.isNullOrBlank() ->
-                        "Update check failed: repo is private, add a read-only PAT"
-                    remote == null -> "Update check failed: network or GitHub error"
-                    GitHubReleaseUpdater.isUpdateAvailable(currentVersionCode, currentShortSha, remote) ->
-                        "Update available: #${remote.versionCode} (${remote.shortSha})"
-                    else -> "Up to date: #$currentVersionCode ($currentShortSha)"
-                },
-            )
+            if (remote != null && GitHubReleaseUpdater.isUpdateAvailable(currentVersionCode, currentShortSha, remote)) {
+                pendingReleaseMeta = releaseMeta
+                pendingRemote = remote
+                pendingPat = runtimePat?.ifBlank { null }
+                _uiState.update {
+                    it.copy(
+                        isUpdateAvailable = true,
+                        updateStatusText =
+                            "Update available: #${remote.versionCode} (${remote.shortSha}) — tap Download & Install",
+                    )
+                }
+            } else {
+                pendingReleaseMeta = null
+                pendingRemote = null
+                setUpdateStatusText(
+                    when {
+                        remote == null && runtimePat.isNullOrBlank() ->
+                            "Update check failed: repo is private, add a read-only PAT"
+                        remote == null -> "Update check failed: network or GitHub error"
+                        else -> "Up to date: #$currentVersionCode ($currentShortSha)"
+                    },
+                )
+            }
         }
     }
+
+    /**
+     * Downloads the release APK into [cacheDirRoot]/updates, verifies its SHA-256 against the
+     * `version.json` digest, and returns the staged file ready for a FileProvider install
+     * hand-off. `null` means failure (the status text carries the reason).
+     */
+    suspend fun downloadAndStageUpdate(cacheDirRoot: File): File? {
+        val remote = pendingRemote ?: return null
+        val releaseMeta = pendingReleaseMeta ?: return null
+        if (_uiState.value.isDownloadingUpdate) return null
+        _uiState.update {
+            it.copy(isDownloadingUpdate = true, updateStatusText = "Downloading #${remote.versionCode}…")
+        }
+        val dir = File(cacheDirRoot, "updates").apply { mkdirs() }
+        val target = File(dir, remote.apkName)
+        val ok = GitHubReleaseUpdater.downloadAsset(
+            releaseMetaJson = releaseMeta,
+            assetName = remote.apkName,
+            targetFile = target,
+            runtimePat = pendingPat,
+            onProgress = { done, total ->
+                val label = if (total != null && total > 0) {
+                    "Downloading #${remote.versionCode}… ${(done * 100 / total).coerceIn(0, 100)}%"
+                } else {
+                    "Downloading #${remote.versionCode}… ${done / (1024 * 1024)} MB"
+                }
+                _uiState.update { it.copy(updateStatusText = label) }
+            },
+        )
+        if (!ok) {
+            _uiState.update {
+                it.copy(isDownloadingUpdate = false, updateStatusText = "Download failed: network or GitHub error")
+            }
+            return null
+        }
+        val metadata = GitHubReleaseUpdater.prepareInstallIntentMetadata(target, remote.sha256)
+        return if (metadata.checksumVerified) {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = false,
+                    isUpdateAvailable = false,
+                    updateStatusText = "Checksum verified — opening installer",
+                )
+            }
+            target
+        } else {
+            target.delete()
+            _uiState.update {
+                it.copy(isDownloadingUpdate = false, updateStatusText = "Aborted: APK checksum mismatch")
+            }
+            null
+        }
+    }
+
 
     fun setQualityOverride(override: Int?) {
         frameRateCoordinator?.qualityOverride = override

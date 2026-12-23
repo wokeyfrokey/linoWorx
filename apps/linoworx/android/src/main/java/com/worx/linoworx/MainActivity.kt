@@ -1,5 +1,6 @@
 package com.worx.linoworx
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.worx.contracts.ColorSpaceDto
 import com.worx.contracts.DeviceCapabilityProfile
@@ -285,6 +287,7 @@ private fun LinoWorxStudioHost(
     val hostContext = LocalContext.current
     val cssEditorHandle = remember { CssEditorHandle() }
     val inputBridge = remember(viewModel) { StudioCanvasInputBridge(viewModel) }
+    val updateScope = rememberCoroutineScope()
     val commands = remember(uiState.iconPacks) {
         buildDefaultCommands(uiState.iconPacks.flatMap { it.icons })
     }
@@ -532,6 +535,8 @@ private fun LinoWorxStudioHost(
                         metrics = uiState.metrics,
                         errors = uiState.recentErrors,
                         updateStatusText = uiState.updateStatusText,
+                        isUpdateAvailable = uiState.isUpdateAvailable,
+                        isDownloadingUpdate = uiState.isDownloadingUpdate,
                         onToggleOverlay = { viewModel.setMetricsOverlayEnabled(it) },
                         onQualityOverrideSelected = { viewModel.setQualityOverride(it) },
                         onCheckForUpdate = { pat ->
@@ -539,6 +544,14 @@ private fun LinoWorxStudioHost(
                                 hostContext.packageManager.getPackageInfo(hostContext.packageName, 0),
                             )
                             viewModel.checkForUpdate(pat, longCode.toInt(), BuildConfig.GIT_SHA.take(7))
+                        },
+                        onDownloadUpdate = {
+                            updateScope.launch {
+                                val staged = viewModel.downloadAndStageUpdate(hostContext.cacheDir)
+                                if (staged != null) {
+                                    launchApkInstall(hostContext, staged)
+                                }
+                            }
                         },
                         onFormatReport = { viewModel.formatDiagnosticReport(BuildConfig.GIT_SHA) },
                     )
@@ -648,4 +661,28 @@ private fun LinoWorxStudioHost(
             )
         },
     )
+}
+
+/**
+ * Hands a checksum-verified staged APK to the system installer via a FileProvider URI
+ * (cache files are private; `ACTION_VIEW` + grant flag is the required cross-app contract).
+ * If the user has not allowed "install unknown apps" for LinoWorx, the system surfaces the
+ * corresponding permission settings screen instead of throwing.
+ */
+private fun launchApkInstall(context: Context, apkFile: File) {
+    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile),
+            "application/vnd.android.package-archive",
+        )
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(installIntent) }.onFailure {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+            data = android.net.Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(settingsIntent) }
+    }
 }

@@ -58,9 +58,12 @@ fun DevToolsDrawer(
     metrics: PerformanceMetricsSnapshot,
     errors: List<EngineErrorDto>,
     updateStatusText: String = "",
+    isUpdateAvailable: Boolean = false,
+    isDownloadingUpdate: Boolean = false,
     onToggleOverlay: (Boolean) -> Unit,
     onQualityOverrideSelected: (Int?) -> Unit,
     onCheckForUpdate: (runtimePat: String?) -> Unit,
+    onDownloadUpdate: () -> Unit = {},
     onFormatReport: () -> String,
     modifier: Modifier = Modifier,
 ) {
@@ -162,6 +165,14 @@ fun DevToolsDrawer(
                     }
                     Button(onClick = { onCheckForUpdate(patInput.ifBlank { null }) }) {
                         Text("Check Update")
+                    }
+                    if (isUpdateAvailable) {
+                        Button(
+                            onClick = onDownloadUpdate,
+                            enabled = !isDownloadingUpdate,
+                        ) {
+                            Text(if (isDownloadingUpdate) "Downloading…" else "Download & Install")
+                        }
                     }
                 }
                 if (updateStatusText.isNotBlank()) {

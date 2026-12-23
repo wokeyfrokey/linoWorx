@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.security.MessageDigest
 
 class DevToolsModuleTest {
@@ -95,6 +96,26 @@ class DevToolsModuleTest {
             GitHubReleaseUpdater.findAssetApiUrl(releaseJson, "linoworx-arm64.apk"),
         )
         assertNull(GitHubReleaseUpdater.findAssetApiUrl(releaseJson, "missing.txt"))
+    }
+
+    @Test
+    fun prepareInstallIntentMetadataVerifiesStagedFileChecksum() {
+        val file = File.createTempFile("linoworx-ota", ".apk")
+        try {
+            file.writeBytes("apk-bytes".toByteArray(Charsets.UTF_8))
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("apk-bytes".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
+            val verified = GitHubReleaseUpdater.prepareInstallIntentMetadata(file, digest.uppercase())
+            assertTrue(verified.checksumVerified)
+            assertEquals(file.length(), verified.sizeBytes)
+
+            val mismatched = GitHubReleaseUpdater.prepareInstallIntentMetadata(file, "0".repeat(64))
+            assertFalse(mismatched.checksumVerified)
+        } finally {
+            file.delete()
+        }
     }
 
     @Test

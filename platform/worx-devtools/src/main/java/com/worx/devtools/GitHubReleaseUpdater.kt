@@ -122,13 +122,82 @@ object GitHubReleaseUpdater {
         tag: String = DEFAULT_RELEASE_TAG,
         runtimePat: String? = null,
     ): String? = withContext(Dispatchers.IO) {
-        val releaseMeta = httpGetString(
+        val releaseMeta = fetchReleaseMeta(owner, repo, tag, runtimePat)
+            ?: return@withContext null
+        fetchVersionJsonAsset(releaseMeta, runtimePat)
+    }
+
+    /** Raw release-by-tag metadata JSON (also carries the APK asset URL for downloads). */
+    suspend fun fetchReleaseMeta(
+        owner: String = DEFAULT_OWNER,
+        repo: String = DEFAULT_REPO,
+        tag: String = DEFAULT_RELEASE_TAG,
+        runtimePat: String? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        httpGetString(
             "$API_BASE/repos/$owner/$repo/releases/tags/$tag",
             "application/vnd.github+json",
             runtimePat,
-        ) ?: return@withContext null
-        val assetUrl = findAssetApiUrl(releaseMeta, "version.json") ?: return@withContext null
-        httpGetString(assetUrl, "application/octet-stream", runtimePat)
+        )
+    }
+
+    /** Resolves + downloads the `version.json` asset from a cached release metadata payload. */
+    suspend fun fetchVersionJsonAsset(releaseMetaJson: String, runtimePat: String?): String? =
+        withContext(Dispatchers.IO) {
+            val assetUrl = findAssetApiUrl(releaseMetaJson, "version.json") ?: return@withContext null
+            httpGetString(assetUrl, "application/octet-stream", runtimePat)
+        }
+
+    /**
+     * Streams the release asset [assetName] (e.g. the APK) into [targetFile] via
+     * `api.github.com` (PAT-authenticated, works for private repos). Reports byte progress
+     * through [onProgress] `(downloadedBytes, totalBytesOrNull)`. Returns `false` without
+     * touching [targetFile] on any network/HTTP failure.
+     */
+    suspend fun downloadAsset(
+        releaseMetaJson: String,
+        assetName: String,
+        targetFile: File,
+        runtimePat: String? = null,
+        onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ): Boolean = withContext(Dispatchers.IO) {
+        val assetUrl = findAssetApiUrl(releaseMetaJson, assetName) ?: return@withContext false
+        runCatching {
+            val conn = (URL(assetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 30000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/octet-stream")
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (!runtimePat.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $runtimePat")
+                }
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching false
+                val total = conn.contentLengthLong.takeIf { it > 0 }
+                targetFile.parentFile?.mkdirs()
+                val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            done += read
+                            onProgress(done, total)
+                        }
+                    }
+                }
+                if (targetFile.exists()) targetFile.delete()
+                tmp.renameTo(targetFile)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
     }
 
     /**

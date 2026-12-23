@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- OTA: checksum-verified dev builds staged under cacheDir/updates for ACTION_VIEW install. -->
+    <cache-path
+        name="apk_updates"
+        path="updates/" />
+</paths>
