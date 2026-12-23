@@ -36,6 +36,11 @@ data class PackageInstallMetadata(
 object GitHubReleaseUpdater {
 
     const val DEFAULT_RELEASE_TAG = "linoworx-dev-latest"
+    const val DEFAULT_OWNER = "wokeyfrokey"
+    const val DEFAULT_REPO = "linoWorx"
+
+    private const val API_BASE = "https://api.github.com"
+    private const val USER_AGENT = "worx-devtools-updater"
 
     fun parseVersionJson(json: String): ReleaseVersionInfo? {
         val versionCode = extractInt(json, "versionCode") ?: return null
@@ -104,31 +109,59 @@ object GitHubReleaseUpdater {
         )
     }
 
+    /**
+     * Fetches `version.json` through the GitHub REST API instead of the browser-facing
+     * `github.com/.../releases/download/` URL: on private repos the download URL ignores
+     * `Authorization` and returns 404 even with a valid PAT, while `api.github.com`
+     * asset endpoints honor it. Chain: release-by-tag metadata → `version.json` asset
+     * URL → octet-stream download.
+     */
     suspend fun fetchLatestVersionJson(
-        owner: String,
-        repo: String,
+        owner: String = DEFAULT_OWNER,
+        repo: String = DEFAULT_REPO,
         tag: String = DEFAULT_RELEASE_TAG,
         runtimePat: String? = null,
     ): String? = withContext(Dispatchers.IO) {
-        val url = "https://github.com/$owner/$repo/releases/download/$tag/version.json"
-        runCatching {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("Accept", "application/json")
-                if (!runtimePat.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer $runtimePat")
-                }
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching null
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
+        val releaseMeta = httpGetString(
+            "$API_BASE/repos/$owner/$repo/releases/tags/$tag",
+            "application/vnd.github+json",
+            runtimePat,
+        ) ?: return@withContext null
+        val assetUrl = findAssetApiUrl(releaseMeta, "version.json") ?: return@withContext null
+        httpGetString(assetUrl, "application/octet-stream", runtimePat)
     }
+
+    /**
+     * Resolves the `api.github.com` asset URL for [assetName] from a release payload.
+     * Within each asset object GitHub emits `"url"` before `"name"`, and the `[^{]*?`
+     * barrier prevents pairing across the nested `"uploader":{...}` object.
+     */
+    internal fun findAssetApiUrl(releaseJson: String, assetName: String): String? {
+        val pattern = Regex(
+            """"url"\s*:\s*"(https://api\.github\.com/[^"]+/releases/assets/\d+)"[^{]*?"name"\s*:\s*"${Regex.escape(assetName)}"""",
+        )
+        return pattern.find(releaseJson)?.groupValues?.getOrNull(1)
+    }
+
+    private fun httpGetString(url: String, accept: String, runtimePat: String?): String? = runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 10000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", accept)
+            setRequestProperty("User-Agent", USER_AGENT)
+            if (!runtimePat.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $runtimePat")
+            }
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
 
     private fun extractString(json: String, key: String): String? {
         val regex = Regex(""""$key"\s*:\s*"([^"]*)"""")

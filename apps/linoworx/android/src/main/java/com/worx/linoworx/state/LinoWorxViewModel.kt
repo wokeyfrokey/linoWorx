@@ -30,6 +30,7 @@ import com.worx.contracts.TokenBlastRadiusDto
 import com.worx.contracts.ToolId
 import com.worx.contracts.WidthStopDto
 import com.worx.devtools.DiagnosticRingBuffer
+import com.worx.devtools.GitHubReleaseUpdater
 import com.worx.devtools.PerformanceMetricsSnapshot
 import com.worx.editor.CssDebounceController
 import com.worx.input.ModifierState
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 
 /**
@@ -451,6 +453,29 @@ class LinoWorxViewModel(
     fun setMetricsOverlayEnabled(enabled: Boolean) = _uiState.update { it.copy(metricsOverlayEnabled = enabled) }
     fun setColorSpace(colorSpace: ColorSpaceDto) = _uiState.update { it.copy(colorSpace = colorSpace) }
     fun setUpdateStatusText(text: String) = _uiState.update { it.copy(updateStatusText = text) }
+
+    /**
+     * Queries the rolling `linoworx-dev-latest` GitHub Release (REST API; repo is private,
+     * so a read-only runtime PAT is required) and reports the outcome via [setUpdateStatusText].
+     */
+    fun checkForUpdate(runtimePat: String?, currentVersionCode: Int, currentShortSha: String) {
+        setUpdateStatusText("Checking GitHub…")
+        workScope.launch {
+            val remote = GitHubReleaseUpdater
+                .fetchLatestVersionJson(runtimePat = runtimePat?.ifBlank { null })
+                ?.let { GitHubReleaseUpdater.parseVersionJson(it) }
+            setUpdateStatusText(
+                when {
+                    remote == null && runtimePat.isNullOrBlank() ->
+                        "Update check failed: repo is private, add a read-only PAT"
+                    remote == null -> "Update check failed: network or GitHub error"
+                    GitHubReleaseUpdater.isUpdateAvailable(currentVersionCode, currentShortSha, remote) ->
+                        "Update available: #${remote.versionCode} (${remote.shortSha})"
+                    else -> "Up to date: #$currentVersionCode ($currentShortSha)"
+                },
+            )
+        }
+    }
 
     fun setQualityOverride(override: Int?) {
         frameRateCoordinator?.qualityOverride = override

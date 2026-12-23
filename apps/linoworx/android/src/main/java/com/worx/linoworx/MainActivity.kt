@@ -28,8 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.pm.PackageInfoCompat
 import com.worx.contracts.ColorSpaceDto
 import com.worx.contracts.DeviceCapabilityProfile
 import com.worx.contracts.Handedness
@@ -279,6 +281,7 @@ private fun LinoWorxStudioHost(
     onDisableTips: () -> Unit,
 ) {
     val hazeState = remember { HazeState() }
+    val hostContext = LocalContext.current
     val cssEditorHandle = remember { CssEditorHandle() }
     val commands = remember(uiState.iconPacks) {
         buildDefaultCommands(uiState.iconPacks.flatMap { it.icons })
@@ -519,7 +522,12 @@ private fun LinoWorxStudioHost(
                         updateStatusText = uiState.updateStatusText,
                         onToggleOverlay = { viewModel.setMetricsOverlayEnabled(it) },
                         onQualityOverrideSelected = { viewModel.setQualityOverride(it) },
-                        onCheckForUpdate = { viewModel.setUpdateStatusText("Check requested") },
+                        onCheckForUpdate = { pat ->
+                            val longCode = PackageInfoCompat.getLongVersionCode(
+                                hostContext.packageManager.getPackageInfo(hostContext.packageName, 0),
+                            )
+                            viewModel.checkForUpdate(pat, longCode.toInt(), BuildConfig.GIT_SHA.take(7))
+                        },
                         onFormatReport = { viewModel.formatDiagnosticReport(BuildConfig.GIT_SHA) },
                     )
                 }

@@ -70,6 +70,34 @@ class DevToolsModuleTest {
     }
 
     @Test
+    fun findAssetApiUrlPairsVersionJsonAssetAcrossNestedUploader() {
+        val releaseJson = """
+            {"tag_name":"linoworx-dev-latest","assets":[
+              {"url":"https://api.github.com/repos/o/r/releases/assets/101","id":101,"node_id":"RA_1",
+               "name":"linoworx-arm64.apk","label":"","uploader":{"login":"github-actions[bot]",
+               "id":15368,"url":"https://api.github.com/users/github-actions[bot]","type":"Bot"},
+               "content_type":"application/vnd.android.package-archive","state":"uploaded","size":64011680,
+               "download_count":0,"browser_download_url":"https://github.com/o/r/releases/download/t/linoworx-arm64.apk"},
+              {"url":"https://api.github.com/repos/o/r/releases/assets/102","id":102,"node_id":"RA_2",
+               "name":"version.json","label":null,"uploader":{"login":"github-actions[bot]",
+               "id":15368,"url":"https://api.github.com/users/github-actions[bot]","type":"Bot"},
+               "content_type":"application/json","state":"uploaded","size":222,
+               "download_count":0,"browser_download_url":"https://github.com/o/r/releases/download/t/version.json"}
+            ]}
+        """.trimIndent()
+
+        assertEquals(
+            "https://api.github.com/repos/o/r/releases/assets/102",
+            GitHubReleaseUpdater.findAssetApiUrl(releaseJson, "version.json"),
+        )
+        assertEquals(
+            "https://api.github.com/repos/o/r/releases/assets/101",
+            GitHubReleaseUpdater.findAssetApiUrl(releaseJson, "linoworx-arm64.apk"),
+        )
+        assertNull(GitHubReleaseUpdater.findAssetApiUrl(releaseJson, "missing.txt"))
+    }
+
+    @Test
     fun formatDiagnosticReportIsDeterministic() {
         val buffer = DiagnosticRingBuffer()
         buffer.record(
