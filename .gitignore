@@ -16,6 +16,7 @@ captures/
 
 # IDE & OS
 .idea/
+.serena/
 *.iml
 .DS_Store
 Thumbs.db

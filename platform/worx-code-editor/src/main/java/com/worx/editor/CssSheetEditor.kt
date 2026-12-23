@@ -41,6 +41,7 @@ import io.github.rosemoe.sora.langs.textmate.registry.FileProviderRegistry
 import io.github.rosemoe.sora.langs.textmate.registry.GrammarRegistry
 import io.github.rosemoe.sora.langs.textmate.registry.provider.AssetsFileResolver
 import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
 import java.lang.ref.WeakReference
 
 /**
@@ -244,7 +245,9 @@ fun CssSheetEditor(
     var activeSelector by remember { mutableStateOf<String?>(selectedCssClass) }
 
     Column(modifier = modifier.fillMaxSize()) {
-        if (activeSelector != null || tokenBlastRadius != null || stickyLinesEnabled) {
+        // Context strip only appears when there is something to say about the caret/token —
+        // it must not squat above the sheet on every mount in compact docks.
+        if (activeSelector != null || tokenBlastRadius != null) {
             EditorContextStrip(
                 activeSelector = activeSelector,
                 tokenBlastRadius = tokenBlastRadius,
@@ -258,6 +261,9 @@ fun CssSheetEditor(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     CodeEditor(context).apply {
+                        // Studio chrome is dark-first; without this the editor mounts in sora's
+                        // light default scheme (blinding white sheet + white symbol margins).
+                        colorScheme = SchemeDarcula()
                         typefaceText = Typeface.MONOSPACE
                         typefaceLineNumber = Typeface.MONOSPACE
                         setTextSize(clampEditorFontSizeSp(initialFontSizeSp, minFontSizeSp, maxFontSizeSp))

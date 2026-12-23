@@ -537,7 +537,7 @@ private fun SectionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(tokens.hairlineDivider.copy(alpha = 0.6f))
+            .background(tokens.surfaceElevated)
             .padding(10.dp),
     ) {
         Text(

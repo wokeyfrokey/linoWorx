@@ -45,6 +45,7 @@ import com.worx.input.ModifierPuck
 import com.worx.input.ShortcutCommand
 import com.worx.linoworx.state.LinoWorxUiState
 import com.worx.linoworx.state.LinoWorxViewModel
+import com.worx.linoworx.state.StudioCanvasInputBridge
 import com.worx.linoworx.state.createDefaultEngineGateway
 import com.worx.onboarding.ContextualTipHost
 import com.worx.onboarding.FirstRunSetupSheet
@@ -142,7 +143,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.updateOnboardingState { persistedOnboarding }
             }
 
-            WorxTheme {
+            WorxTheme(darkTheme = true) {
                 LinoWorxStudioHost(
                     uiState = uiState,
                     viewModel = viewModel,
@@ -283,10 +284,21 @@ private fun LinoWorxStudioHost(
     val hazeState = remember { HazeState() }
     val hostContext = LocalContext.current
     val cssEditorHandle = remember { CssEditorHandle() }
+    val inputBridge = remember(viewModel) { StudioCanvasInputBridge(viewModel) }
     val commands = remember(uiState.iconPacks) {
         buildDefaultCommands(uiState.iconPacks.flatMap { it.icons })
     }
     val hardwareKeyboardConnected = uiState.isEditorFocused
+
+    LaunchedEffect(uiState.activeMode) {
+        inputBridge.router.activeMode = uiState.activeMode
+    }
+    LaunchedEffect(uiState.activeTool) {
+        inputBridge.router.activeTool = uiState.activeTool
+    }
+    LaunchedEffect(uiState.modifierState) {
+        inputBridge.router.modifiers = uiState.modifierState
+    }
 
     val inputHandedness = if (uiState.onboardingState.handedness == Handedness.LEFT) {
         com.worx.input.Handedness.LEFT
@@ -374,7 +386,7 @@ private fun LinoWorxStudioHost(
                 activeMode = uiState.activeMode,
                 summary = uiState.toInspectorSummary(),
                 onJumpToCssClass = { cssClass ->
-                    viewModel.setCssDockExpanded(true)
+                    viewModel.jumpToCodeForCss()
                     cssEditorHandle.jumpToCssClass(cssClass)
                 },
                 onTokenClick = { token -> viewModel.inspectTokenBlastRadius(token) },
@@ -618,6 +630,10 @@ private fun LinoWorxStudioHost(
                     StudioCanvasView(context).apply {
                         setCapabilityProfile(capabilityProfile)
                         attachFrameRateCoordinator(frameRateCoordinator)
+                        setOnTouchListener(inputBridge)
+                        addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                            viewModel.onViewportMeasured(right - left, bottom - top)
+                        }
                         onCanvasCreated(this)
                     }
                 },

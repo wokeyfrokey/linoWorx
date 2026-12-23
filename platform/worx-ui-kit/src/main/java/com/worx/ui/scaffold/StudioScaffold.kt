@@ -13,13 +13,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
@@ -146,7 +151,6 @@ fun StudioScaffold(
     // Toolbar sits on the opposite edge from the writing hand to reduce accidental palm taps.
     val toolbarOnStart = handedness == Handedness.RIGHT
     val toolbarAlignment = if (toolbarOnStart) Alignment.CenterStart else Alignment.CenterEnd
-    val puckAlignment = if (toolbarOnStart) Alignment.BottomStart else Alignment.BottomEnd
     val rightDrawerAlignment = if (toolbarOnStart) Alignment.CenterEnd else Alignment.CenterStart
     val cssSideRailAlignment = if (toolbarOnStart) Alignment.CenterEnd else Alignment.CenterStart
 
@@ -172,7 +176,7 @@ fun StudioScaffold(
             content = canvasContent,
         )
 
-        // Top floating bar + ModeSwitcher
+        // Top floating bar + ModeSwitcher (kept below the Android status bar / display cutout).
         AnimatedVisibility(
             visible = !isZenMode && (topBar != null || modeSwitcher != null),
             enter = fadeIn(fadeSpec) + slideInVertically(structSpecIntOffset) { -it / 2 },
@@ -180,6 +184,7 @@ fun StudioScaffold(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -203,14 +208,16 @@ fun StudioScaffold(
             exit = fadeOut(fadeSpec),
             modifier = Modifier
                 .align(if (toolbarOnStart) Alignment.TopStart else Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(top = 64.dp, start = 80.dp, end = 80.dp),
         ) {
             breadcrumb?.invoke()
         }
 
-        // Floating toolbar pill (mirrored by handedness)
+        // Thumb-side rail: floating toolbar and modifier puck share one stacked column so they
+        // can never overlap each other, whatever the window height class.
         AnimatedVisibility(
-            visible = !isZenMode && floatingToolbar != null,
+            visible = !isZenMode && (floatingToolbar != null || modifierPuck != null),
             enter = fadeIn(fadeSpec) + slideInHorizontally(structSpecIntOffset) {
                 if (toolbarOnStart) -it else it
             },
@@ -219,9 +226,13 @@ fun StudioScaffold(
             },
             modifier = Modifier
                 .align(toolbarAlignment)
-                .padding(horizontal = 12.dp, vertical = 64.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 24.dp),
         ) {
-            floatingToolbar?.invoke()
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                floatingToolbar?.invoke()
+                modifierPuck?.invoke()
+            }
         }
 
         // Right-hand drawer(s): single tabbed OR dual-rail pinned Layers + Inspector (wide/DeX)
@@ -236,6 +247,7 @@ fun StudioScaffold(
             },
             modifier = Modifier
                 .align(rightDrawerAlignment)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(
                     top = 64.dp,
                     bottom = if (cssDockPlacement == CssDockPlacement.BOTTOM) 224.dp else 16.dp,
@@ -314,6 +326,7 @@ fun StudioScaffold(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
             WorxGlassSurface(
@@ -338,6 +351,7 @@ fun StudioScaffold(
             },
             modifier = Modifier
                 .align(cssSideRailAlignment)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Horizontal))
                 .padding(
                     top = 56.dp,
                     bottom = 12.dp,
@@ -364,6 +378,7 @@ fun StudioScaffold(
             exit = fadeOut(fadeSpec) + slideOutVertically(structSpecIntOffset) { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(top = 64.dp, end = 12.dp),
         ) {
             WorxGlassSurface(
@@ -373,24 +388,6 @@ fun StudioScaffold(
                 modifier = Modifier.widthIn(min = 280.dp, max = 360.dp),
             ) {
                 bridgeDrawerContent?.invoke()
-            }
-        }
-
-        // Thumb-side Modifier Puck slot
-        AnimatedVisibility(
-            visible = !isZenMode && modifierPuck != null,
-            enter = fadeIn(fadeSpec),
-            exit = fadeOut(fadeSpec),
-            modifier = Modifier
-                .align(puckAlignment)
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    bottom = if (cssDockPlacement == CssDockPlacement.BOTTOM) 224.dp else 20.dp,
-                ),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                modifierPuck?.invoke()
             }
         }
 

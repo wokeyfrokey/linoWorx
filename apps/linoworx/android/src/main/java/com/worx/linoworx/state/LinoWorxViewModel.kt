@@ -50,6 +50,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 
+/** Keep in sync with `InputGestureRouter`'s MIN/MAX zoom so a fitted camera stays gesture-reachable. */
+private const val MIN_CAMERA_ZOOM = 0.1f
+private const val MAX_CAMERA_ZOOM = 32f
+
+/** Stylus strokes with at most this many captured points behave as taps (selection), not ink. */
+private const val STROKE_TAP_MAX_POINTS = 4
+
 /**
  * Immutable UI state snapshot driving LinoWorx Compose chrome and `StudioCanvasView`.
  */
@@ -134,6 +141,10 @@ data class LinoWorxUiState(
               --accent: #0A84FF;
               --space-lg: 24px;
             }
+            .ink {
+              stroke: #4DA3FF;
+              stroke-width: 3px;
+            }
         """.trimIndent()
     }
 }
@@ -159,6 +170,9 @@ class LinoWorxViewModel(
 
     private val _uiState = MutableStateFlow(LinoWorxUiState())
     val uiState: StateFlow<LinoWorxUiState> = _uiState.asStateFlow()
+
+    /** True once a real canvas gesture moved the camera; suppresses further automatic fit passes. */
+    private var cameraIsUserAdjusted: Boolean = false
 
     val cssDebounceController: CssDebounceController = CssDebounceController(
         scope = workScope,
@@ -215,16 +229,17 @@ class LinoWorxViewModel(
             current.selectedNodeIds.intersect(liveNodeIds)
         }
 
-        // 4. Preserve camera verbatim across mode switches.
+        // 4. Preserve camera verbatim; the return pill is reserved for inspector CSS jumps only and a
+        //    manual mode tap collapses a CSS dock left open from a previous jump.
         _uiState.update { state ->
             state.copy(
-                previousMode = current.activeMode,
+                previousMode = null,
                 activeMode = targetMode,
                 activeTool = nextTool,
                 selectedNodeIds = preservedSelection,
                 isStylusDown = false,
                 isDrawingActive = false,
-                isCssDockExpanded = if (spec?.autoDockCssEditor == true) true else state.isCssDockExpanded,
+                isCssDockExpanded = spec?.autoDockCssEditor == true,
                 camera = current.camera,
             )
         }
@@ -252,6 +267,209 @@ class LinoWorxViewModel(
         if (viewport == _uiState.value.viewport) return
         _uiState.update { it.copy(viewport = viewport) }
         refreshRenderFrame()
+    }
+
+    /**
+     * Camera change originating from a real canvas gesture (via `InputGestureRouter` callbacks).
+     * Marks the camera user-owned so automatic fitting stops overriding it, then applies it.
+     */
+    fun userAdjustCamera(camera: CameraStateDto) {
+        cameraIsUserAdjusted = true
+        updateCamera(camera)
+    }
+
+    /**
+     * Reports the measured canvas size in physical view pixels so engine-side viewport culling
+     * matches the renderer. While the camera has never been user-adjusted (and after every
+     * document (re)load) the content is re-fitted into the safe viewport.
+     */
+    fun onViewportMeasured(widthPx: Int, heightPx: Int) {
+        if (widthPx <= 0 || heightPx <= 0) return
+        updateViewport(RectDto(0f, 0f, widthPx.toFloat(), heightPx.toFloat()))
+        if (!cameraIsUserAdjusted) {
+            fitCameraToContent()
+        }
+    }
+
+    /**
+     * Frames all currently rendered content (union of artboard/path bounds from the draw frame)
+     * centered in the viewport with a [marginFraction] breathing gap.
+     * Returns `false` when no finite content bounds are available yet.
+     */
+    fun fitCameraToContent(marginFraction: Float = 0.12f): Boolean {
+        val state = _uiState.value
+        val bounds = contentBoundsFromCommands(state.drawCommands) ?: return false
+        val vw = state.viewport.width
+        val vh = state.viewport.height
+        if (vw <= 0f || vh <= 0f || bounds.width <= 0f || bounds.height <= 0f) return false
+        val zoom = ((vw / bounds.width).coerceAtMost(vh / bounds.height) * (1f - marginFraction))
+            .coerceIn(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
+        updateCamera(
+            CameraStateDto(
+                panX = vw / 2f - zoom * (bounds.x + bounds.width / 2f),
+                panY = vh / 2f - zoom * (bounds.y + bounds.height / 2f),
+                zoom = zoom,
+                rotationDeg = 0f,
+            ),
+        )
+        return true
+    }
+
+    /** AABB union of every positioned/bounded command in the submitted frame. */
+    private fun contentBoundsFromCommands(commands: List<DrawCommandDto>): RectDto? {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+
+        fun accept(x: Float, y: Float) {
+            if (!x.isFinite() || !y.isFinite()) return
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+        }
+
+        fun acceptRect(rect: RectDto) {
+            accept(rect.x, rect.y)
+            accept(rect.x + rect.width, rect.y + rect.height)
+        }
+
+        fun acceptPathCoords(coords: FloatArray) {
+            var i = 0
+            while (i + 1 < coords.size) {
+                accept(coords[i], coords[i + 1])
+                i += 2
+            }
+        }
+
+        for (command in commands) {
+            when (command) {
+                is DrawCommandDto.PushClip -> acceptRect(command.bounds)
+                is DrawCommandDto.PushLayerEffect -> acceptRect(command.bounds)
+                is DrawCommandDto.DrawText -> acceptRect(command.bounds)
+                is DrawCommandDto.FillPath -> acceptPathCoords(command.path.coords)
+                is DrawCommandDto.StrokePath -> acceptPathCoords(command.path.coords)
+                else -> Unit
+            }
+        }
+        if (minX > maxX || minY > maxY) return null
+        return RectDto(minX, minY, maxX - minX, maxY - minY)
+    }
+
+    /**
+     * Resolves a canvas tap at world coordinates through the engine spatial index and syncs
+     * the selection (empty set clears it).
+     */
+    fun handleCanvasTap(worldX: Float, worldY: Float) {
+        val state = _uiState.value
+        val hit = engine.hitTest(
+            x = worldX,
+            y = worldY,
+            mode = state.activeMode,
+            zoom = state.camera.zoom,
+            isolationRoot = state.isolationRootId,
+        )
+        selectNode(hit?.nodeId)
+    }
+
+    /**
+     * Commits a finished stylus stroke (world-space points `Triple(x, y, pressure)`) into the
+     * engine using the active mode/tool semantics:
+     * - Audit/redline tools become undoable annotation strokes (`AnnotationAdded` drives the
+     *   playground quest).
+     * - Vector + Pen creates a variable-width `Path` node bound to the `.ink` CSS class.
+     * - Short select-tool strokes fall back to tap selection.
+     */
+    fun commitStylusStroke(
+        mode: StudioMode,
+        tool: ToolId,
+        worldPoints: List<Triple<Float, Float, Float>>,
+        stylusButtonLatched: Boolean = false,
+    ) {
+        val pts = worldPoints
+            .filter { it.first.isFinite() && it.second.isFinite() }
+            .map { Triple(it.first, it.second, it.third.coerceIn(0f, 1f)) }
+        if (pts.isEmpty()) return
+
+        val minX = pts.minOf { it.first }
+        val minY = pts.minOf { it.second }
+        val maxX = pts.maxOf { it.first }
+        val maxY = pts.maxOf { it.second }
+        val bounds = RectDto(minX, minY, (maxX - minX).coerceAtLeast(0.5f), (maxY - minY).coerceAtLeast(0.5f))
+        val state = _uiState.value
+
+        val isRedline = mode == StudioMode.AUDIT ||
+            tool == ToolId.REDLINE ||
+            tool == ToolId.PIN_NOTE ||
+            tool == ToolId.MEASURE
+        when {
+            isRedline -> {
+                val id = engine.addAnnotation(
+                    targetNodeId = state.isolationRootId,
+                    bounds = bounds,
+                    category = "redline",
+                    note = if (stylusButtonLatched) "eraser-redline" else "",
+                    strokePoints = pts,
+                )
+                _uiState.update { it.copy(revision = engine.currentRevision(), isDirty = true) }
+                emitEvent(StudioEvent.AnnotationAdded(id, 0))
+            }
+
+            mode == StudioMode.VECTOR && tool == ToolId.PEN -> {
+                val id = engine.createNode(
+                    name = "Ink Stroke",
+                    kindJson = buildInkPathJson(pts),
+                    parentId = state.isolationRootId,
+                    bounds = bounds,
+                )
+                engine.applyMcpBatch(
+                    baseRev = engine.currentRevision(),
+                    opsJson = """[{"op":"set_css_class","node_id":$id,"css_class":"ink"}]""",
+                    label = "Bind .ink class",
+                )
+                _uiState.update {
+                    it.copy(revision = engine.currentRevision(), isDirty = true)
+                }
+            }
+
+            pts.size <= STROKE_TAP_MAX_POINTS -> handleCanvasTap(pts.first().first, pts.first().second)
+            else -> Unit
+        }
+        refreshSceneState()
+    }
+
+    /** Serializes `NodeKind::Path` JSON (serde `tag = "type"`) with pressure-driven width stops. */
+    private fun buildInkPathJson(pts: List<Triple<Float, Float, Float>>): String {
+        val anchors = pts.joinToString(",") { p ->
+            """{"x":${jsonNum(p.first)},"y":${jsonNum(p.second)}}"""
+        }
+        val stops = if (pts.size >= 2) {
+            pts.mapIndexed { index, p ->
+                val t = jsonNum(index.toFloat() / (pts.size - 1))
+                val width = jsonNum(1.2f + 2.8f * p.third)
+                """{"t":$t,"left_width":$width,"right_width":$width}"""
+            }.joinToString(",")
+        } else {
+            ""
+        }
+        return """{"type":"Path","anchors":[$anchors],"closed":false,"width_stops":[$stops],""" +
+            """"stroke_cap":"Round","stroke_join":"Round"}"""
+    }
+
+    private fun jsonNum(value: Float): String = ((value * 100f).toInt() / 100f).toString()
+
+    /**
+     * Inspector jump into the live CSS sheet: records a returnable mode pill, switches to Code,
+     * and expands the dock. Manual [switchMode] taps clear the pill again.
+     */
+    fun jumpToCodeForCss() {
+        val from = _uiState.value.activeMode
+        if (from != StudioMode.CODE) {
+            switchMode(StudioMode.CODE)
+            _uiState.update { it.copy(previousMode = from) }
+        }
+        _uiState.update { it.copy(isCssDockExpanded = true) }
     }
 
     fun selectNode(nodeId: Long?) {
@@ -432,6 +650,8 @@ class LinoWorxViewModel(
         if (ok) {
             _uiState.update { it.copy(activeDocumentPath = sourcePath, isDirty = false) }
             refreshSceneState()
+            cameraIsUserAdjusted = false
+            fitCameraToContent()
         }
         return ok
     }
